@@ -50,8 +50,52 @@ jobs:
           appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           NODE
 
-  notify-action:
+  wait-for-npm:
     needs: validate-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Wait for validated version on npm
+        env:
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          interval=30
+          limit=600
+          started=$SECONDS
+          errors=$(mktemp)
+          trap 'rm -f "$errors"' EXIT
+          while true; do
+            elapsed=$((SECONDS - started))
+            remaining=$((limit - elapsed))
+            if (( remaining <= 0 )); then
+              cat "$errors" >&2
+              echo "::error::Timed out waiting for depwire-cli@$VERSION after ${elapsed}s"
+              exit 1
+            fi
+            # Bound each registry request by the remaining overall deadline.
+            request_limit=$((remaining < interval ? remaining : interval))
+            echo "npm view depwire-cli@$VERSION version"
+            if published=$(timeout "$request_limit" npm view "depwire-cli@$VERSION" version --fetch-retries=0 2>"$errors"); then
+              printf '%s\n' "$published"
+              if [[ "$published" == "$VERSION" ]]; then
+                exit 0
+              fi
+            else
+              status=$?
+              echo "npm view exited $status; waiting for depwire-cli@$VERSION"
+              printf '%s\n' "$published"
+            fi
+            elapsed=$((SECONDS - started))
+            remaining=$((limit - elapsed))
+            if (( remaining > 0 )); then
+              sleep "$((remaining < interval ? remaining : interval))"
+            fi
+          done
+
+  notify-action:
+    needs: [validate-release, wait-for-npm]
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch to depwire-action
@@ -69,7 +113,7 @@ jobs:
   # When depwire-vscode moves into the depwire org, delete
   # DOWNSTREAM_DISPATCH_TOKEN_VSCODE and use one token for both repositories.
   notify-vscode:
-    needs: validate-release
+    needs: [validate-release, wait-for-npm]
     runs-on: ubuntu-latest
     steps:
       - name: Dispatch to depwire-vscode

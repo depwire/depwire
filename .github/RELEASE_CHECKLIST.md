@@ -6,7 +6,7 @@ After every version bump, complete ALL of the following before considering the r
 - [ ] Workbench compatibility class: C1–C7, with reason — recorded at the step directly after the Changelog step in the "CLI release" procedure in docs/canonical/06-OPERATIONS.md
 - [ ] package.json, manifest.json, server.json all bumped to new version
 - [ ] git tag vX.Y.Z pushed
-- [ ] npm publish succeeded (browser auth)
+- [ ] npm publish succeeded (browser auth), before creating the GitHub release
 - [ ] mcp-publisher publish succeeded
 
 ## GitHub
@@ -14,7 +14,10 @@ After every version bump, complete ALL of the following before considering the r
 - [ ] Release tagged with the version (vX.Y.Z)
 
 ## Downstream staleness alerts
-- [ ] Before publishing, manually run **Notify downstream CLI consumers** with version `0.0.0-dispatch-test` and confirm both independent dispatch jobs succeed.
+- [ ] After publishing the GitHub release, check its **Notify downstream CLI consumers** run: `wait-for-npm` succeeded before both dispatch jobs succeeded, then a new `repository_dispatch` run appeared in each downstream repo. If the release-triggered run fails, use manual `workflow_dispatch` with the real published version as the fallback. Paste these three evidence lines into the GitHub release notes:
+  1. The `wait-for-npm` step's final `npm view depwire-cli@<version> version` output.
+  2. The two dispatch job URLs.
+  3. The two downstream run URLs.
 - [ ] Atef configured both repository Actions secrets (never commit token values):
   - `DOWNSTREAM_DISPATCH_TOKEN_ACTION`: fine-grained PAT; resource owner `depwire`; selected repository `depwire-action`; repository **Contents: write**.
   - `DOWNSTREAM_DISPATCH_TOKEN_VSCODE`: fine-grained PAT; resource owner `atef-ataya`; selected repository `depwire-vscode`; repository **Contents: write**.
