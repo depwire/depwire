@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.29.1] - 2026-12-02
+
+### Changed
+- Running `depwire` with no subcommand and a non-interactive stdin now
+  starts the MCP server, identical to `depwire mcp`. Interactive use
+  (a terminal) still prints usage. This lets MCP harnesses that launch
+  `npx depwire-cli` without arguments work; `depwire mcp` remains the
+  documented form and server.json is unchanged.
+- Publishing a release now notifies the GitHub Action and VS Code
+  extension repositories immediately (repository_dispatch), so their
+  CLI-pin staleness alerts run within minutes instead of on the weekly
+  schedule. The weekly schedule remains as a backstop.
+
+### Not changed
+- No parser, graph, verify-change, or output-schema changes.
+  RESOLUTION_VERSION stays 14. Workbench compatibility class: C1.
+
 ## [1.29.0] - 2026-11-10
 
 ### Changed — verify_change / `depwire verify-change` (behaviour and output)

@@ -628,7 +628,7 @@ This repository ships a `.pre-commit-hooks.yaml`, so Depwire can be used as a re
 ```yaml
 repos:
   - repo: https://github.com/depwire/depwire
-    rev: v1.29.0
+    rev: v1.29.1
     hooks:
       - id: depwire
         args: ["parse", ".", "--stats"]
