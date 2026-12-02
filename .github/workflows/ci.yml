@@ -44,3 +44,13 @@ jobs:
 
       - name: Smoke test packed CLI and MCP server
         run: node scripts/smoke-packed.mjs
+
+  release-notify-offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: latest
+      - name: Test release notification workflow offline
+        run: python3 test/release-notify-offline.py
