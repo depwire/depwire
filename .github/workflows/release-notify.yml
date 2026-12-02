@@ -1,0 +1,85 @@
+name: Notify downstream CLI consumers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to send to downstream consumers
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate-release:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate release version against tagged package
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          const manual = process.env.EVENT_NAME === 'workflow_dispatch';
+          const version = manual ? process.env.INPUT_VERSION : process.env.RELEASE_TAG.replace(/^v/, '');
+          const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+          if (!semver.test(version)) {
+            throw new Error(`Invalid semver release tag: ${manual ? process.env.INPUT_VERSION : process.env.RELEASE_TAG}`);
+          }
+          if (!manual) {
+            const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+            if (version !== pkg.version) {
+              throw new Error(`Release version ${version} does not match tagged package.json version ${pkg.version}`);
+            }
+          }
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
+          NODE
+
+  notify-action:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch to depwire-action
+        env:
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_DISPATCH_TOKEN_ACTION }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::Missing or empty secret DOWNSTREAM_DISPATCH_TOKEN_ACTION'
+            exit 1
+          fi
+          jq -n --arg version "$VERSION" '{event_type: "cli-published", client_payload: {version: $version}}' |
+            gh api --method POST repos/depwire/depwire-action/dispatches --input -
+
+  # When depwire-vscode moves into the depwire org, delete
+  # DOWNSTREAM_DISPATCH_TOKEN_VSCODE and use one token for both repositories.
+  notify-vscode:
+    needs: validate-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch to depwire-vscode
+        env:
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_DISPATCH_TOKEN_VSCODE }}
+          VERSION: ${{ needs.validate-release.outputs.version }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo '::error::Missing or empty secret DOWNSTREAM_DISPATCH_TOKEN_VSCODE'
+            exit 1
+          fi
+          jq -n --arg version "$VERSION" '{event_type: "cli-published", client_payload: {version: $version}}' |
+            gh api --method POST repos/atef-ataya/depwire-vscode/dispatches --input -

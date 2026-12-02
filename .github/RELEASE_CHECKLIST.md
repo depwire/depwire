@@ -13,6 +13,15 @@ After every version bump, complete ALL of the following before considering the r
 - [ ] GitHub release created at github.com/depwire/depwire/releases with full changelog
 - [ ] Release tagged with the version (vX.Y.Z)
 
+## Downstream staleness alerts
+- [ ] Before publishing, manually run **Notify downstream CLI consumers** with version `0.0.0-dispatch-test` and confirm both independent dispatch jobs succeed.
+- [ ] Atef configured both repository Actions secrets (never commit token values):
+  - `DOWNSTREAM_DISPATCH_TOKEN_ACTION`: fine-grained PAT; resource owner `depwire`; selected repository `depwire-action`; repository **Contents: write**.
+  - `DOWNSTREAM_DISPATCH_TOKEN_VSCODE`: fine-grained PAT; resource owner `atef-ataya`; selected repository `depwire-vscode`; repository **Contents: write**.
+- [ ] After publishing the GitHub release, confirm both jobs in **Notify downstream CLI consumers** succeed. Downstream alerts fire within minutes of publish via `repository_dispatch` (`cli-published`); the weekly cron remains as backstop. Delivery timing depends on Actions queue availability and enabled downstream workflows.
+- [ ] Both downstream staleness workflows include `repository_dispatch: {types: [cli-published]}` under their existing `on:` mapping, on their default branches, preserving the weekly schedule.
+- [ ] Release tag (optional leading `v`) is valid semver and exactly matches `package.json` at that tag. Missing tokens, mismatched versions, and failed dispatch requests fail the notification workflow; inspect each independent destination job.
+
 ## Website
 - [ ] website/index.html language count updated if new language added
 - [ ] `npm run website:build && wrangler pages deploy website/dist --project-name depwire`

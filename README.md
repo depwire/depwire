@@ -341,6 +341,8 @@ Paste the output as your agent's system context before starting a complex task.
 
 Connect Depwire to any MCP-compatible AI tool. Your AI gets 24 tools it can call autonomously.
 
+`npx depwire-cli` alone works for stdio harnesses; `depwire mcp` stays the documented form.
+
 **Claude Desktop** — add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ```json
@@ -626,7 +628,7 @@ This repository ships a `.pre-commit-hooks.yaml`, so Depwire can be used as a re
 ```yaml
 repos:
   - repo: https://github.com/depwire/depwire
-    rev: v1.29.0
+    rev: v1.29.1
     hooks:
       - id: depwire
         args: ["parse", ".", "--stats"]
