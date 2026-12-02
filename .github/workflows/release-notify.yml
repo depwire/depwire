@@ -84,7 +84,7 @@ jobs:
               fi
             else
               status=$?
-              sed 's/^/npm: /' "$errors" >&2
+              sed 's/^/npm: /' "$errors" >&2 || echo "::warning::could not print npm stderr"
               echo "npm view exited $status; waiting for depwire-cli@$VERSION"
               printf '%s\n' "$published"
             fi

@@ -103,4 +103,13 @@ p.write_text(str(int(p.read_text())+int(sys.argv[1])))
    assert 'npm: npm error code EACCES' in out
   if mode == 'error':
    assert 'npm error code EACCES' in out
-print('PASS: 14 preserved offline cases + 8 npm wait cases; dependency graph and 30s/600s constants verified; no network requests made.')
+ # Inject a printer failure under the same bash -e shell used by every case.
+ (root/'sed').write_text('#!/bin/sh\nexit 74\n')
+ (root/'sed').chmod(0o755)
+ (root/'poll-count').unlink(missing_ok=True)
+ (root/'clock').write_text('0')
+ out=run('npm printer failure then success',wait,True,MOCK_NPM='later',MOCK_CLOCK=str(root/'clock'))
+ assert int((root/'poll-count').read_text()) == 2
+ assert '::warning::could not print npm stderr' in out
+ assert out.rstrip().endswith('1.29.1')
+print('PASS: 14 preserved offline cases + 9 npm wait cases; dependency graph and 30s/600s constants verified; no network requests made.')
