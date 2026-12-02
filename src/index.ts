@@ -939,4 +939,8 @@ program
     promptCommand(options);
   });
 
-program.parse();
+// Stdio harnesses may launch the binary without an explicit subcommand.
+// Route through Commander so both forms invoke the same MCP action and defaults.
+program.parse(process.argv.length === 2 && !process.stdin.isTTY
+  ? [...process.argv, 'mcp']
+  : process.argv);
