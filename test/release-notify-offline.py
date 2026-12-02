@@ -72,11 +72,11 @@ p=Path('poll-count')
 n=int(p.read_text())+1 if p.exists() else 1
 p.write_text(str(n))
 mode=os.environ['MOCK_NPM']
-if mode == 'present' or (mode == 'later' and n >= 2):
+if mode == 'present' or (mode in ('later', 'hard-error-then-success') and n >= 2):
  print('1.29.1')
 elif mode == 'different':
  print('1.29.0')
-elif mode == 'empty':
+elif mode == 'empty' or (mode == 'error-then-empty' and n >= 2):
  pass
 else:
  print('npm error code '+('E404' if mode == 'missing' else 'EACCES'), file=sys.stderr)
@@ -90,7 +90,7 @@ p=Path(os.environ['MOCK_CLOCK'])
 p.write_text(str(int(p.read_text())+int(sys.argv[1])))
 ''')
  (root/'sleep').chmod(0o755)
- for mode,success,count in [('present',True,1),('later',True,2),('missing',False,2),('different',False,2),('empty',False,2),('error',False,2)]:
+ for mode,success,count in [('present',True,1),('later',True,2),('missing',False,2),('different',False,2),('empty',False,2),('error',False,2),('hard-error-then-success',True,2),('error-then-empty',False,2)]:
   (root/'poll-count').unlink(missing_ok=True)
   (root/'clock').write_text('0')
   out=run('npm '+mode,wait,success,MOCK_NPM=mode,MOCK_CLOCK=str(root/'clock'))
@@ -99,6 +99,8 @@ p.write_text(str(int(p.read_text())+int(sys.argv[1])))
    assert out.rstrip().endswith('1.29.1')
   else:
    assert '::error::Timed out waiting for depwire-cli@1.29.1 after 2s' in out
+  if mode in ('hard-error-then-success', 'error-then-empty'):
+   assert 'npm: npm error code EACCES' in out
   if mode == 'error':
    assert 'npm error code EACCES' in out
-print('PASS: 14 preserved offline cases + 6 npm wait cases; dependency graph and 30s/600s constants verified; no network requests made.')
+print('PASS: 14 preserved offline cases + 8 npm wait cases; dependency graph and 30s/600s constants verified; no network requests made.')
