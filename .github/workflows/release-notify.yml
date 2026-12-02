@@ -3,6 +3,12 @@ name: Notify downstream CLI consumers
 on:
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to send to downstream consumers
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -15,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ github.event.release.tag_name }}
+          ref: ${{ github.event_name == 'release' && format('refs/tags/{0}', github.event.release.tag_name) || github.ref }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -23,18 +29,23 @@ jobs:
       - name: Validate release version against tagged package
         id: version
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           node --input-type=module <<'NODE'
           import { readFileSync, appendFileSync } from 'node:fs';
-          const version = process.env.RELEASE_TAG.replace(/^v/, '');
+          const manual = process.env.EVENT_NAME === 'workflow_dispatch';
+          const version = manual ? process.env.INPUT_VERSION : process.env.RELEASE_TAG.replace(/^v/, '');
           const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
           if (!semver.test(version)) {
-            throw new Error(`Invalid semver release tag: ${process.env.RELEASE_TAG}`);
+            throw new Error(`Invalid semver release tag: ${manual ? process.env.INPUT_VERSION : process.env.RELEASE_TAG}`);
           }
-          const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-          if (version !== pkg.version) {
-            throw new Error(`Release version ${version} does not match tagged package.json version ${pkg.version}`);
+          if (!manual) {
+            const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+            if (version !== pkg.version) {
+              throw new Error(`Release version ${version} does not match tagged package.json version ${pkg.version}`);
+            }
           }
           appendFileSync(process.env.GITHUB_OUTPUT, `version=${version}\n`);
           NODE

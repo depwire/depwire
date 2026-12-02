@@ -14,6 +14,7 @@ After every version bump, complete ALL of the following before considering the r
 - [ ] Release tagged with the version (vX.Y.Z)
 
 ## Downstream staleness alerts
+- [ ] Before publishing, manually run **Notify downstream CLI consumers** with version `0.0.0-dispatch-test` and confirm both independent dispatch jobs succeed.
 - [ ] Atef configured both repository Actions secrets (never commit token values):
   - `DOWNSTREAM_DISPATCH_TOKEN_ACTION`: fine-grained PAT; resource owner `depwire`; selected repository `depwire-action`; repository **Contents: write**.
   - `DOWNSTREAM_DISPATCH_TOKEN_VSCODE`: fine-grained PAT; resource owner `atef-ataya`; selected repository `depwire-vscode`; repository **Contents: write**.

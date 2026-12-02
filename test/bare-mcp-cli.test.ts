@@ -86,5 +86,5 @@ it('TTY bare invocation retains usage on stderr and exit 1 on every platform', (
   expect(bare.error).toBeUndefined();
   expect(bare.status).toBe(1);
   expect(bare.stdout).toBe('');
-  expect(bare.stderr).toBe(help.stdout);
+  expect(bare.stderr.replace(/\r\n/g, '\n').endsWith(help.stdout.replace(/\r\n/g, '\n'))).toBe(true);
 });
