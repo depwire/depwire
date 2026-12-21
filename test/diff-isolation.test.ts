@@ -117,8 +117,11 @@ describe('structural diff leaves the project untouched', () => {
   it('cleans up and leaves the project untouched when a commit cannot be checked out', async () => {
     const repo = makeRepo();
     write(repo, '.gitattributes', '*.ts filter=broken\n');
+    write(repo, 'src/filtered.ts', 'export const filtered = 1;\n'); // must be written by the checkout
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'needs a filter');
+    // Only checkout may fail: git status can run the clean filter on recently written files.
+    git(repo, 'config', 'filter.broken.clean', 'cat');
     git(repo, 'config', 'filter.broken.smudge', 'exit 1');
     git(repo, 'config', 'filter.broken.required', 'true');
     const before = snapshot(repo);
