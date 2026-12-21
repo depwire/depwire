@@ -7,7 +7,7 @@ import { checkDependencies } from '../src/security/checks/dependencies.js';
 
 vi.mock('child_process', () => ({ execSync: vi.fn() }));
 const dirs: string[] = [];
-afterEach(() => { dirs.splice(0).forEach(d => rmSync(d, {recursive:true, force:true})); vi.unstubAllGlobals(); vi.resetAllMocks(); });
+afterEach(() => { dirs.splice(0).forEach(d => rmSync(d, {recursive:true, force:true})); vi.resetAllMocks(); });
 function project() {
   const root = mkdtempSync(join(tmpdir(), 'depwire-audit-'));
   dirs.push(root);
@@ -17,7 +17,6 @@ function project() {
 }
 it('uses identical rendering for successful and nonzero npm audit reports', async () => {
   const payload = readFileSync(new URL('./fixtures/npm-audit/three-cases.json', import.meta.url), 'utf8');
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok:false}));
   const root = project();
   vi.mocked(execSync).mockReturnValue(payload);
   const success = await checkDependencies([], root);

@@ -111,7 +111,7 @@ Depwire builds a dependency graph from supported source constructs using tree-si
 
 How it works:
 
-- **Local** — The Depwire CLI analyzes supported source files locally and collects no usage telemetry. It makes network requests only when you ask it to: connecting a GitHub URL clones or pulls that repository; and dependency checks, which run by default in security scans and security-enabled structural diffs, invoke external audit tools and may send dependency metadata to package registries and advisory services (npm advisory enrichment also contacts GitHub). The CLI never sends your source code or analysis to Depwire. MCP returns requested graph context and generated documentation to your MCP client; what that client forwards is governed by that client. Depwire Cloud is a separate hosted service that clones the repositories you connect.
+- **Local** — The Depwire CLI analyzes supported source files locally and collects no usage telemetry. It makes network requests only when you ask it to: connecting a GitHub URL clones or pulls that repository; and dependency checks, which run by default in security scans and security-enabled structural diffs, invoke external audit tools and may send dependency metadata to package registries and advisory services. The CLI never sends your source code or analysis to Depwire. MCP returns requested graph context and generated documentation to your MCP client; what that client forwards is governed by that client. Depwire Cloud is a separate hosted service that clones the repositories you connect.
 - **Security scanner** — runs local code checks and applicable dependency audits by default; no Depwire API key is required.
 - **Token-efficient** — Depwire serves pre-computed graph data so agents can request focused dependency context instead of broad file dumps.
 - **Deterministic** — tree-sitter provides consistent structural parsing without relying on model inference.
@@ -628,7 +628,7 @@ This repository ships a `.pre-commit-hooks.yaml`, so Depwire can be used as a re
 ```yaml
 repos:
   - repo: https://github.com/depwire/depwire
-    rev: v1.29.1
+    rev: v1.29.2
     hooks:
       - id: depwire
         args: ["parse", ".", "--stats"]

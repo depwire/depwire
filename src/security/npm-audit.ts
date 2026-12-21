@@ -18,43 +18,17 @@ interface Vulnerability {
 export interface NpmAudit {
   vulnerabilities?: Record<string, Vulnerability>;
 }
-// undefined = metadata unavailable; null = advisory explicitly lists no patch.
-export type AdvisoryPatches = Record<string, string[] | null>;
-const advisoryKey = (a: Advisory) => `${a.url || a.source}:${a.name}`;
 
-/** Advisory metadata, rather than fixAvailable or a guessed range boundary, proves patch status. */
-export async function loadAdvisoryPatches(audit: NpmAudit): Promise<AdvisoryPatches> {
-  const advisories = Object.values(audit.vulnerabilities || {}).flatMap(v => v.via)
-    .filter((v): v is Advisory => typeof v !== 'string');
-  const requests = new Map<string, Promise<any>>();
-  const patches: AdvisoryPatches = {};
-  await Promise.all(advisories.map(async a => {
-    const id = a.url?.match(/^https:\/\/github\.com\/advisories\/(GHSA-[\w-]+)$/)?.[1];
-    if (!id) return;
-    if (!requests.has(id)) {
-      requests.set(id, fetch(`https://api.github.com/advisories/${id}`, {
-        headers: { Accept: 'application/vnd.github+json' },
-        signal: AbortSignal.timeout(5000),
-      }).then(r => r.ok ? r.json() : null).catch(() => null));
-    }
-    const data = await requests.get(id);
-    if (data?.withdrawn_at) return;
-    if (!Array.isArray(data?.vulnerabilities)) return;
-    const entries = data.vulnerabilities.filter((v: any) =>
-      v?.package?.ecosystem === 'npm' && v.package?.name === a.name);
-    if (!entries?.length) return;
-    const versions = entries.map((v: any) => v.first_patched_version).filter((v: unknown) => typeof v === 'string');
-    if (versions.length) patches[advisoryKey(a)] = [...new Set<string>(versions)];
-    else if (entries.every((v: any) => v.first_patched_version === null)) patches[advisoryKey(a)] = null;
-  }));
-  return patches;
-}
-
-/** Keep one finding per npm package entry, including aggregate entries. */
+/**
+ * Keep one finding per npm package entry, including aggregate entries.
+ *
+ * A pure function of the audit report and the lockfile, so the same input always
+ * gives the same text. Do not add network lookups here: advisory APIs rate-limit
+ * anonymous callers, which made suggestedFix change between identical scans.
+ */
 export function npmAuditFindings(
   audit: NpmAudit,
   packages: Record<string, { version?: string }> = {},
-  patches: AdvisoryPatches = {},
 ): SecurityFinding[] {
   const vulnerabilities = audit.vulnerabilities || {};
   const label = (name: string) => {
@@ -77,10 +51,7 @@ export function npmAuditFindings(
         }
         const id = via.url?.match(/GHSA-[\w-]+/)?.[0] || `npm advisory ${via.source}`;
         details.push(`${path.map(label).join(' → ')}: ${via.title}. Affected range (${via.name}): ${via.range}. ${id}${via.url ? ` — ${via.url}` : ''}.`);
-        const patched = patches[advisoryKey(via)];
-        if (patched?.length) fixes.add(`Upstream patch available for ${via.name} (${id}): ${patched.join(', ')}.`);
-        else if (patched === null) fixes.add(`No upstream patch exists for ${via.name} (${id}), according to the advisory.`);
-        else fixes.add(`Upstream patch availability unknown for ${via.name} (${id}); check the advisory.`);
+        fixes.add(`Check ${id} for patched versions of ${via.name} (affected range: ${via.range}).`);
       }
     };
     visit(name, [name]);

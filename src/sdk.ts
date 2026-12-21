@@ -112,6 +112,14 @@ export type {
 } from './security/types.js';
 
 /**
+ * Compare the dependency graph between two git commits.
+ * Commits are checked out in a temporary worktree; the project's branch, index,
+ * files and stash list are never touched. Rejects with DiffError on bad refs.
+ */
+export { computeDiff, DiffError } from './core/diff.js';
+export type { DiffOptions, DiffResult, DiffSymbol, DiffEdge, SecurityFindingDiff } from './core/diff.js';
+
+/**
  * Detect cross-language edges (REST API calls, subprocess invocations)
  * between files written in different languages.
  * Called automatically during buildGraph — exposed here for custom pipelines.
