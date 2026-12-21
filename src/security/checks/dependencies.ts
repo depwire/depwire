@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync } from 'fs';
 import { join } from 'path';
 import type { ParsedFile } from '../../parser/types.js';
 import type { SecurityFinding, Severity } from '../types.js';
-import { npmAuditFindings, loadAdvisoryPatches } from '../npm-audit.js';
+import { npmAuditFindings } from '../npm-audit.js';
 
 function cvssToSeverity(score: number): Severity {
   if (score >= 9.0) return 'critical';
@@ -21,7 +21,7 @@ export async function checkDependencies(
   try {
     // Detect package manager and run audit
     if (existsSync(join(projectRoot, 'package.json'))) {
-      findings.push(...await checkNpmAudit(projectRoot));
+      findings.push(...checkNpmAudit(projectRoot));
       findings.push(...checkPackageJsonPatterns(projectRoot));
       findings.push(...checkPostinstallScripts(projectRoot));
     }
@@ -53,7 +53,7 @@ export async function checkDependencies(
   return findings;
 }
 
-async function checkNpmAudit(projectRoot: string): Promise<SecurityFinding[]> {
+function checkNpmAudit(projectRoot: string): SecurityFinding[] {
   let output: string;
   try {
     output = execSync('npm audit --json', {
@@ -74,7 +74,7 @@ async function checkNpmAudit(projectRoot: string): Promise<SecurityFinding[]> {
     try {
       packages = JSON.parse(readFileSync(join(projectRoot, 'package-lock.json'), 'utf-8')).packages || {};
     } catch { /* Installed versions may be unavailable; retain advisory ranges. */ }
-    return npmAuditFindings(audit, packages, await loadAdvisoryPatches(audit));
+    return npmAuditFindings(audit, packages);
   } catch {
     return [{
       id: '', severity: 'info', vulnerabilityClass: 'dependency-cve', file: 'package.json',

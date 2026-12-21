@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.29.2] - 2026-12-21
+
+### Fixed
+- **`depwire diff` no longer touches your working folder.** It used to stash
+  uncommitted changes and check out both commits in the project itself. When
+  only untracked files were present, git had nothing to stash, and Depwire then
+  applied an older, unrelated stash to the working files. It also failed when
+  `.depwire/health-history.json` was tracked and differed between the commits.
+  Commits are now analysed in a temporary git worktree, which is removed
+  afterwards. Branch, HEAD, index, files and stash list are left alone, on
+  success and on failure.
+- **Security scans of identical code now give identical text.** `suggestedFix`
+  for npm advisories depended on anonymous GitHub API lookups, so rate limits
+  changed it between runs. The lookup is removed. The text now comes only from
+  the npm audit report and the lockfile.
+
+### Added
+- `depwire-cli/sdk` exports `computeDiff`, `DiffError` and the diff types. The
+  VS Code extension's Structural Diff looked for this export and never found it.
+
+### Changed
+- npm advisory fixes no longer name the upstream patched version. They keep the
+  affected range, npm's proposed update and the advisory link.
+- `depwire diff` compares committed files only. Untracked source files, which
+  used to be counted on both sides, are no longer included. When one side has no
+  source files, `health` is `null`.
+- Dependencies updated for security advisories: ws 8.23.4, zod 4.6.7,
+  minimatch 11.0.21, @modelcontextprotocol/sdk 1.32.3, plus transitive updates
+  in the lockfile.
+
+### Not changed
+- No parser, graph or verify-change changes. RESOLUTION_VERSION stays 14.
+
 ## [1.29.1] - 2026-12-02
 
 ### Changed

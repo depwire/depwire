@@ -4,15 +4,16 @@
  * Shared by CLI command (and potentially MCP tool in future).
  */
 
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import type { DirectedGraph } from 'graphology';
 import { isValidGitRevision, runGit } from '../utils/git.js';
 import { parseProject } from '../parser/index.js';
 import { buildGraph } from '../graph/index.js';
 import { calculateHealthScore } from '../health/index.js';
-import { scoreToGrade } from '../health/metrics.js';
 import { scanSecurity } from '../security/scanner.js';
-import { getArchitectureSummary } from '../graph/queries.js';
 import { isCountableSymbol } from '../graph/counts.js';
-import type { SymbolNode, SymbolEdge } from '../parser/types.js';
 
 export interface DiffOptions {
   path?: string;
@@ -93,8 +94,16 @@ export class DiffError extends Error {
 
 const COMMIT_HASH = /^[0-9a-f]{40,64}$/;
 
+/**
+ * Git sets these for hooks. Inherited, they would point the commands below at
+ * another repository, or at the user's index instead of the temporary one.
+ */
+const GIT_LOCATION_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+
 function git(args: readonly string[], cwd: string): string {
-  return runGit(args, { cwd }).trim();
+  const env = { ...process.env };
+  for (const name of GIT_LOCATION_VARS) delete env[name];
+  return runGit(args, { cwd, env }).trim();
 }
 
 function isGitRepo(cwd: string): boolean {
@@ -123,19 +132,100 @@ function resolveRef(ref: string, cwd: string): string {
   return resolved;
 }
 
-/** Ref to return to afterwards: the checked-out branch, or the commit hash when detached. */
-function currentRef(cwd: string): string {
-  const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
-  const ref = branch === 'HEAD' ? git(['rev-parse', 'HEAD'], cwd) : branch;
-  // Branch names come from the repository, not the user; they may legitimately
-  // contain shell metacharacters. They are passed as one argument, never through
-  // a shell, so only option injection has to be excluded.
-  if (ref.length === 0 || ref.startsWith('-') || /[\0\n]/.test(ref)) {
-    throw new DiffError(`Refusing to work with current ref "${ref}".`, 2);
+function checkout(ref: string, args: readonly string[], cwd: string): void {
+  try {
+    git(args, cwd);
+  } catch (err) {
+    const detail = String((err as { stderr?: unknown }).stderr ?? err).trim();
+    throw new DiffError(`Failed to check out "${ref}" in a temporary worktree: ${detail}`, 2);
   }
-  return ref;
 }
 
+/** Remove the temporary worktree and the record git keeps of it. */
+function removeWorktree(worktree: string, tempDir: string, projectRoot: string): void {
+  const unregister = () => git(['worktree', 'remove', '--force', worktree], projectRoot);
+  let registered = true;
+  try {
+    unregister();
+    registered = false;
+  } catch { /* e.g. it was never created, or a file is still open; retried below */ }
+  try {
+    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (registered && git(['worktree', 'list', '--porcelain'], projectRoot).includes(tempDir.replace(/\\/g, '/'))) {
+      unregister();
+    }
+  } catch {
+    console.error(`WARNING: Could not remove the temporary worktree at ${tempDir}. Your project was not changed.`);
+  }
+}
+
+interface CommitAnalysis {
+  files: string[];
+  symbols: Map<string, DiffSymbol>;
+  edges: Map<string, DiffEdge>;
+  health: { overall: number; grade: string } | null;
+  security: SecurityFindingDiff[];
+}
+
+/** Parse the commit checked out at `root` and collect everything the diff compares. */
+async function analyzeCheckout(root: string, options: DiffOptions): Promise<CommitAnalysis> {
+  const graph: DirectedGraph = buildGraph(await parseProject(root), root);
+
+  const files = new Set<string>();
+  const symbols = new Map<string, DiffSymbol>();
+  graph.forEachNode((id, attrs) => {
+    files.add(attrs.filePath);
+    if (!isCountableSymbol(attrs.kind)) return;
+    symbols.set(id, {
+      id,
+      name: attrs.name,
+      kind: attrs.kind,
+      filePath: attrs.filePath,
+      startLine: attrs.startLine,
+      endLine: attrs.endLine,
+    });
+  });
+
+  const edges = new Map<string, DiffEdge>();
+  graph.forEachEdge((_edge, attrs, source, target) => {
+    edges.set(`${source}->${target}::${attrs.kind}`, {
+      source,
+      target,
+      kind: attrs.kind,
+      filePath: attrs.filePath || '',
+      line: attrs.line || 0,
+    });
+  });
+
+  let health: CommitAnalysis['health'] = null;
+  if (!options.noHealth) {
+    const report = calculateHealthScore(graph, root);
+    // An empty commit or folder has no score (NaN), so there is nothing to compare.
+    if (Number.isFinite(report.overall)) health = { overall: report.overall, grade: report.grade };
+  }
+
+  let security: SecurityFindingDiff[] = [];
+  if (!options.noSecurity) {
+    try {
+      const scanResult = await scanSecurity(root, graph, { graphAware: true });
+      security = scanResult.findings.map(f => ({
+        severity: f.severity || 'low',
+        title: f.title || f.description || '',
+        file: f.file || '',
+        line: f.line || 0,
+        vulnerabilityClass: f.vulnerabilityClass || '',
+      }));
+    } catch { /* security scan may fail */ }
+  }
+
+  return { files: [...files], symbols, edges, health, security };
+}
+
+/**
+ * Compare two commits. Both are checked out in a temporary worktree, never in
+ * `projectRoot`: its branch, HEAD, index, files and stash list are not touched,
+ * whether the comparison succeeds or fails.
+ */
 export async function computeDiff(
   commitA: string,
   commitB: string,
@@ -149,179 +239,37 @@ export async function computeDiff(
 
   const resolvedA = resolveRef(commitA, projectRoot);
   const resolvedB = resolveRef(commitB, projectRoot);
+  // Where projectRoot sits inside the repository ('' at the top level).
+  const prefix = git(['rev-parse', '--show-prefix'], projectRoot);
 
-  // Step 2: Save current state
-  let originalRef: string;
+  // Step 2: Analyse each commit in a temporary worktree
+  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), 'depwire-diff-')));
+  const worktree = join(tempDir, 'tree');
+  const analysisRoot = join(worktree, prefix);
+  // Repository hooks (post-checkout) must not run for a temporary checkout.
+  const noHooks = ['-c', `core.hooksPath=${join(tempDir, 'no-hooks')}`];
+
+  let a: CommitAnalysis;
+  let b: CommitAnalysis;
   try {
-    originalRef = currentRef(projectRoot);
-  } catch (err) {
-    if (err instanceof DiffError) throw err;
-    throw new DiffError('Failed to determine current HEAD.', 2);
-  }
+    console.error(`Analyzing ${commitA} (${resolvedA.slice(0, 8)})...`);
+    checkout(commitA, [...noHooks, 'worktree', 'add', '--quiet', '--detach', worktree, resolvedA], projectRoot);
+    mkdirSync(analysisRoot, { recursive: true }); // the folder may not exist in this commit
+    a = await analyzeCheckout(analysisRoot, options);
 
-  let stashed = false;
-  try {
-    const status = git(['status', '--porcelain'], projectRoot);
-    if (status.length > 0) {
-      git(['stash', 'push', '-m', 'depwire-diff-temp-stash'], projectRoot);
-      stashed = true;
-    }
-  } catch {
-    throw new DiffError('Failed to stash uncommitted changes.', 2);
-  }
-
-  let graphA: any;
-  let graphB: any;
-  let healthA: { overall: number; grade: string } | null = null;
-  let healthB: { overall: number; grade: string } | null = null;
-  let securityA: SecurityFindingDiff[] = [];
-  let securityB: SecurityFindingDiff[] = [];
-  let filesA: string[] = [];
-  let filesB: string[] = [];
-  let symbolsA: Map<string, DiffSymbol> = new Map();
-  let symbolsB: Map<string, DiffSymbol> = new Map();
-  let edgesA: Map<string, DiffEdge> = new Map();
-  let edgesB: Map<string, DiffEdge> = new Map();
-
-  try {
-    // Step 3: Build graph for commit-a
-    console.error(`Checking out ${commitA} (${resolvedA.slice(0, 8)})...`);
-    git(['checkout', '--quiet', resolvedA, '--'], projectRoot);
-
-    const parsedA = await parseProject(projectRoot);
-    const gA = buildGraph(parsedA, projectRoot);
-    graphA = gA;
-
-    const summaryA = getArchitectureSummary(gA);
-    filesA = Array.from(new Set<string>());
-    gA.forEachNode((_n: string, attrs: any) => {
-      filesA.push(attrs.filePath);
-    });
-    filesA = [...new Set(filesA)];
-
-    gA.forEachNode((nodeId: string, attrs: any) => {
-      if (!isCountableSymbol(attrs.kind)) return;
-      symbolsA.set(nodeId, {
-        id: nodeId,
-        name: attrs.name,
-        kind: attrs.kind,
-        filePath: attrs.filePath,
-        startLine: attrs.startLine,
-        endLine: attrs.endLine,
-      });
-    });
-
-    gA.forEachEdge((_edge: string, attrs: any, source: string, target: string) => {
-      const key = `${source}->${target}::${attrs.kind}`;
-      edgesA.set(key, {
-        source,
-        target,
-        kind: attrs.kind,
-        filePath: attrs.filePath || '',
-        line: attrs.line || 0,
-      });
-    });
-
-    if (!options.noHealth) {
-      const report = calculateHealthScore(gA, projectRoot);
-      healthA = { overall: report.overall, grade: report.grade };
-    }
-
-    if (!options.noSecurity) {
-      try {
-        const scanResult = await scanSecurity(projectRoot, gA, { graphAware: true });
-        if (scanResult?.findings) {
-          securityA = scanResult.findings.map((f: any) => ({
-            severity: f.severity || 'low',
-            title: f.title || f.description || '',
-            file: f.file || '',
-            line: f.line || 0,
-            vulnerabilityClass: f.vulnerabilityClass || '',
-          }));
-        }
-      } catch { /* security scan may fail */ }
-    }
-
-    // Step 4: Build graph for commit-b
-    console.error(`Checking out ${commitB} (${resolvedB.slice(0, 8)})...`);
-    git(['checkout', '--quiet', resolvedB, '--'], projectRoot);
-
-    const parsedB = await parseProject(projectRoot);
-    const gB = buildGraph(parsedB, projectRoot);
-    graphB = gB;
-
-    gB.forEachNode((_n: string, attrs: any) => {
-      filesB.push(attrs.filePath);
-    });
-    filesB = [...new Set(filesB)];
-
-    gB.forEachNode((nodeId: string, attrs: any) => {
-      if (!isCountableSymbol(attrs.kind)) return;
-      symbolsB.set(nodeId, {
-        id: nodeId,
-        name: attrs.name,
-        kind: attrs.kind,
-        filePath: attrs.filePath,
-        startLine: attrs.startLine,
-        endLine: attrs.endLine,
-      });
-    });
-
-    gB.forEachEdge((_edge: string, attrs: any, source: string, target: string) => {
-      const key = `${source}->${target}::${attrs.kind}`;
-      edgesB.set(key, {
-        source,
-        target,
-        kind: attrs.kind,
-        filePath: attrs.filePath || '',
-        line: attrs.line || 0,
-      });
-    });
-
-    if (!options.noHealth) {
-      const report = calculateHealthScore(gB, projectRoot);
-      healthB = { overall: report.overall, grade: report.grade };
-    }
-
-    if (!options.noSecurity) {
-      try {
-        const scanResult = await scanSecurity(projectRoot, gB, { graphAware: true });
-        if (scanResult?.findings) {
-          securityB = scanResult.findings.map((f: any) => ({
-            severity: f.severity || 'low',
-            title: f.title || f.description || '',
-            file: f.file || '',
-            line: f.line || 0,
-            vulnerabilityClass: f.vulnerabilityClass || '',
-          }));
-        }
-      } catch { /* security scan may fail */ }
-    }
-
+    console.error(`Analyzing ${commitB} (${resolvedB.slice(0, 8)})...`);
+    // --force: the first analysis may have rewritten a tracked .depwire file.
+    checkout(commitB, [...noHooks, 'checkout', '--quiet', '--force', '--detach', resolvedB, '--'], worktree);
+    mkdirSync(analysisRoot, { recursive: true });
+    b = await analyzeCheckout(analysisRoot, options);
   } finally {
-    // Step 5: Restore original state (CRITICAL — always runs)
-    try {
-      console.error(`Restoring original state...`);
-      git(['checkout', '--quiet', originalRef, '--'], projectRoot);
-    } catch {
-      // If checkout fails, try harder
-      try {
-        git(['checkout', '--quiet', '-f', originalRef, '--'], projectRoot);
-      } catch {
-        console.error(`WARNING: Failed to restore original ref "${originalRef}". Manual cleanup needed.`);
-      }
-    }
-
-    if (stashed) {
-      try {
-        git(['stash', 'pop'], projectRoot);
-      } catch {
-        console.error('WARNING: Failed to restore stashed changes. Run "git stash pop" manually.');
-      }
-    }
+    removeWorktree(worktree, tempDir, projectRoot);
   }
 
-  // Step 6: Compute the diff
+  const { files: filesA, symbols: symbolsA, edges: edgesA, health: healthA, security: securityA } = a;
+  const { files: filesB, symbols: symbolsB, edges: edgesB, health: healthB, security: securityB } = b;
+
+  // Step 3: Compute the diff
   const addedSymbols: DiffSymbol[] = [];
   const removedSymbols: DiffSymbol[] = [];
   const modifiedSymbols: DiffSymbol[] = [];
