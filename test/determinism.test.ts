@@ -70,6 +70,14 @@ describe('temporal', () => {
     if (strategy === 'monthly') expect(utc).toEqual(['c6', 'c4', 'c2', 'c1']);
   });
 
+  it('weekly sampling keeps the last days of December apart from the first days of January', () => {
+    // 29 December 2025 is in the first ISO week of 2026, 1 January 2027 in the last one of 2026.
+    const pick = (...dates: string[]) => sampleCommits([...dates, '2020-01-01', '2020-01-02'].map(date => ({ hash: date, date: `${date}T12:00:00Z`, message: '', author: '' })), dates.length + 1, 'weekly')
+      .map(c => c.hash).filter(hash => hash > '2021');
+    expect(pick('2025-12-30', '2025-06-10', '2025-01-02')).toEqual(['2025-12-30', '2025-06-10', '2025-01-02']);
+    expect(pick('2027-01-01', '2026-12-30', '2026-06-10')).toEqual(['2026-12-30', '2026-06-10']);
+  });
+
   it('reads commit messages that contain "|", also over a snapshot saved by 1.29.3', async () => {
     const repo = tempDir();
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Ann | Lee', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo });

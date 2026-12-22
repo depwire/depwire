@@ -42,6 +42,7 @@ import { handleGetActiveClaims } from "./tools/get-active-claims.js";
 import { handleRecordDecision } from "./tools/record-decision.js";
 import { handleGetDecisions } from "./tools/get-decisions.js";
 import { compareCanonical, compareSearchResults, formatUtcDate } from '../graph/order.js';
+import { packageVersion } from '../utils/version.js';
 
 interface ToolDefinition {
   name: string;
@@ -1465,10 +1466,6 @@ async function handleUpdateProjectDocs(
   // Update state graph
   state.graph = graph;
   
-  // Load package.json to get version
-  const packageJsonPath = join(__dirname, '../../package.json');
-  const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
-  
   // Determine which docs to generate
   const docsToGenerate = docType === 'all'
     ? ['architecture', 'conventions', 'dependencies', 'onboarding']
@@ -1478,7 +1475,7 @@ async function handleUpdateProjectDocs(
   const docsExist = existsSync(docsDir);
   
   // Generate docs
-  const result = await generateDocs(graph, state.projectRoot!, packageJson.version, parseTime, {
+  const result = await generateDocs(graph, state.projectRoot!, packageVersion(), parseTime, {
     outputDir: docsDir,
     format: 'markdown',
     include: docsToGenerate,
@@ -1490,6 +1487,10 @@ async function handleUpdateProjectDocs(
   
   const elapsed = (Date.now() - startTime) / 1000;
   
+  if (result.success && result.generated.length === 0) {
+    return { status: 'error', message: `Unknown document type: ${docType}. Use architecture, conventions, dependencies, onboarding or all.` };
+  }
+
   if (result.success) {
     const fileCount = new Set<string>();
     graph.forEachNode((node, attrs) => {
@@ -1580,6 +1581,8 @@ async function handleGetTemporalGraph(
         commits_to_sample: sampledCommits.length,
       };
     }
+
+    snapshots.reverse(); // git lists the newest commit first
 
     const first = snapshots[0];
     const last = snapshots[snapshots.length - 1];

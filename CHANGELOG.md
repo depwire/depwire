@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.29.4] - 2026-12-22
 
 ### Fixed
 - **The same code now gives the same output on every computer.** The order of
@@ -15,6 +15,16 @@
   author. Snapshots saved by earlier versions are corrected when they are read.
 - `DEAD_CODE.md` shows the running Depwire version. It showed the version of
   whichever npm project started it, or 0.9.7.
+- **Long output is no longer cut short.** `whatif` with `--no-browser` or
+  `--json`, `security --fail-on`, `verify-change` with a failing exit code and
+  `query --json` with several matches ended before a slow reader had taken
+  everything, so a script could get only the first 64 KB. Exit codes are the same.
+- **The MCP tool `update_project_docs` works again.** It always failed with
+  `__dirname is not defined`. It now also reports an unknown document type.
+- The MCP tool `get_temporal_graph` read the history backwards, so it called a
+  growing project "Shrinking". Snapshots are now listed from old to new.
+- Weekly sampling in `depwire temporal` no longer mixes the last days of December
+  with the first week of the same year.
 
 ### Changed
 - **Generating docs again on unchanged code no longer changes the Markdown

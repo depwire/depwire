@@ -12,7 +12,14 @@ import { handleToolCall } from '../src/mcp/tools.js';
 import { createEmptyState } from '../src/mcp/state.js';
 const roots: string[] = [];
 beforeAll(initParser);
+/** The exit code that the CLI set, cleared so that the test run does not end with it. */
+function takeExitCode() {
+  const code = process.exitCode;
+  process.exitCode = undefined;
+  return code;
+}
 afterEach(() => {
+  takeExitCode();
   vi.restoreAllMocks();
   try { for (const root of roots) expect(existsSync(join(root, '.depwire/health-history.json'))).toBe(false); }
   finally { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); }
@@ -59,11 +66,10 @@ for (const sample of broken) {
     const response = await handleToolCall('verify_change', args, { ...createEmptyState(), graph: f.graph, projectRoot: f.root });
     check(JSON.parse(response.content[0].text));
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
     for (const failOnWarnings of [false, true]) {
-      log.mockClear(); exit.mockClear();
+      log.mockClear();
       await runVerifyChangeAction(f.root, { file: f.file, content: sample.source, json: true, failOnWarnings });
-      check(JSON.parse(log.mock.calls.flat().join(''))); expect(exit).toHaveBeenCalledWith(1);
+      check(JSON.parse(log.mock.calls.flat().join(''))); expect(takeExitCode()).toBe(1);
     }
   });
 }

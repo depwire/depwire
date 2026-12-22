@@ -235,7 +235,8 @@ program
               file: match.filePath,
             })),
           }, null, 2));
-          process.exit(3);
+          process.exitCode = 3; // not exit(): it drops output a slow reader has not taken yet
+          return;
         }
 
         const match = matches[0];

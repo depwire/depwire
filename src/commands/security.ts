@@ -1,32 +1,12 @@
-import { resolve, dirname, join } from 'path';
-import { readFileSync } from 'fs';
-import { fileURLToPath } from 'url';
+import { resolve } from 'path';
 import { buildGraph } from '../graph/index.js';
 import { countGraphSymbols } from '../graph/counts.js';
 import { parseProject } from '../parser/index.js';
 import { findProjectRoot } from '../utils/files.js';
+import { packageVersion } from '../utils/version.js';
 import { scanSecurity } from '../security/scanner.js';
 import { formatTable, formatJSON, formatSARIF } from '../security/reporter.js';
 import type { Severity, VulnerabilityClass } from '../security/types.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-
-// Walk up to find package.json from bundled location
-function getVersion(): string {
-  try {
-    let dir = __dirname;
-    for (let i = 0; i < 5; i++) {
-      const pkgPath = join(dir, 'package.json');
-      try {
-        const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-        if (pkg.name === 'depwire-cli') return pkg.version;
-      } catch { /* continue */ }
-      dir = dirname(dir);
-    }
-  } catch { /* fallback */ }
-  return '0.0.0';
-}
 
 export interface SecurityCommandOptions {
   target?: string;
@@ -77,7 +57,7 @@ export async function securityCommand(
   if (format === 'json') {
     console.log(formatJSON(result));
   } else if (format === 'sarif') {
-    console.log(formatSARIF(result, getVersion()));
+    console.log(formatSARIF(result, packageVersion()));
   } else {
     console.log(formatTable(result, elapsedMs));
   }
@@ -99,7 +79,7 @@ export async function securityCommand(
       );
       if (hasFindings) {
         console.error(`Findings at or above ${threshold} severity detected — exiting with code 1`);
-        process.exit(1);
+        process.exitCode = 1; // not exit(): it drops output a slow reader has not taken yet
       }
     }
   }

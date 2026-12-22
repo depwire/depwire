@@ -44,7 +44,6 @@ const UNCHECKED_TOOLS = {
   get_active_claims: 'reads recorded events',
   record_decision: 'records an event',
   get_decisions: 'reads recorded events',
-  update_project_docs: 'always fails in the built server; the docs command writes the same files',
 };
 
 /** Run details that release A may leave out before hashing. Nothing else may be. */
@@ -172,11 +171,12 @@ async function run(work, { lang, tz, cache }) {
   }));
   try {
     const called = new Set();
-    const call = async (name, argv = {}, label = name) => {
+    const ask = async (name, argv = {}) => {
       called.add(name);
       const result = await client.callTool({ name, arguments: argv }, undefined, { timeout: 120_000 });
-      save(`mcp/${label}`, result.content.map(item => item.text).join('\n'));
+      return result.content.map(item => item.text).join('\n');
     };
+    const call = async (name, argv, label = name) => save(`mcp/${label}`, await ask(name, argv));
     await call('connect_repo', { source: project });
     await call('get_architecture_summary');
     await call('list_files');
@@ -194,6 +194,9 @@ async function run(work, { lang, tz, cache }) {
     await call('security_scan', { dependencyAudit: false });
     await call('visualize_graph', { maxFiles: 40 });
     await call('get_project_docs', { doc_type: 'files' });
+    const { status, generated } = JSON.parse(await ask('update_project_docs')); // the answer also has the time it took
+    if (status !== 'success') throw new Error('update_project_docs failed');
+    for (const name of generated) save(`mcp/update_project_docs/${name}`, readFileSync(join(project, '.depwire', name), 'utf8'));
     await call('get_temporal_graph', { commits: 4, strategy: 'monthly' });
     const { tools } = await client.listTools();
     save('mcp/tools', JSON.stringify(tools, null, 1));
