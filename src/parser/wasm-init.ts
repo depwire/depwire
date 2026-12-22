@@ -1,5 +1,5 @@
 // src/parser/wasm-init.ts
-import { Parser, Language } from 'web-tree-sitter';
+import { Parser, Language, type Tree } from 'web-tree-sitter';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
@@ -91,6 +91,29 @@ export async function initParser(): Promise<void> {
   initialized = true;
 }
 
+/** Parsers and trees handed out since the last release. */
+const allocated: { delete(): void }[] = [];
+
+/**
+ * Run a file parse and free the parsers and trees it used. They live in
+ * WebAssembly memory, which is never garbage collected and stops at 2 GB; once
+ * that is full, every later parse in the process fails. The result must not
+ * hold on to syntax nodes.
+ */
+export function withParserMemory<T>(parseFile: () => T): T {
+  const start = allocated.length;
+  try {
+    return parseFile();
+  } finally {
+    for (const item of allocated.splice(start).reverse()) {
+      try {
+        item.delete();
+      } catch { /* after a WebAssembly abort nothing can be freed; keep the original error */ }
+    }
+  }
+}
+
+/** Call only inside withParserMemory(), which frees the parser and its trees. */
 export function getParser(language: 'typescript' | 'tsx' | 'javascript' | 'python' | 'go' | 'rust' | 'c' | 'c_sharp' | 'java' | 'cpp' | 'kotlin' | 'php' | 'swift' | 'ruby'): Parser {
   if (!initialized) {
     throw new Error('Parser not initialized. Call initParser() first.');
@@ -100,7 +123,14 @@ export function getParser(language: 'typescript' | 'tsx' | 'javascript' | 'pytho
     throw new Error(`Language '${language}' not loaded.`);
   }
   const parser = new Parser();
+  allocated.push(parser);
   parser.setLanguage(lang);
+  const parse = parser.parse.bind(parser);
+  parser.parse = (...args: Parameters<Parser['parse']>): Tree | null => {
+    const tree = parse(...args);
+    if (tree) allocated.push(tree);
+    return tree;
+  };
   return parser;
 }
 

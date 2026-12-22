@@ -272,7 +272,7 @@ depwire diff HEAD~5 HEAD --verbose
 depwire diff v1.5.0 v1.6.0 --json | jq
 ```
 
-The diff uses graph comparisons without an LLM. It temporarily stashes uncommitted changes and attempts to restore them after analysis; a failed restore is reported for manual recovery.
+The diff uses graph comparisons without an LLM. Commits are checked out in a temporary git worktree, so your branch, files and stashes are not touched.
 
 Options: `--json` (machine-readable), `--verbose` (every symbol/edge by name), `--no-security` / `--no-health` (faster runs).
 
@@ -628,7 +628,7 @@ This repository ships a `.pre-commit-hooks.yaml`, so Depwire can be used as a re
 ```yaml
 repos:
   - repo: https://github.com/depwire/depwire
-    rev: v1.29.2
+    rev: v1.29.3
     hooks:
       - id: depwire
         args: ["parse", ".", "--stats"]
@@ -790,8 +790,7 @@ paths, including the changed file itself, in its blast radius.
 - **Parsed files** / `parsedFileCount` (JSON metadata) / `parsedFiles` (MCP
   architecture overview): files successfully parsed, including those with no
   graph nodes. Failures remain in SDK `errorFiles` and do not count as parsed.
-  Older JSON may lack this count; it is omitted rather than inferred. Incremental
-  watcher mutations invalidate this count until the next full parse.
+  Older JSON may lack this count; it is omitted rather than inferred.
 
 For example, 58 successful parses with three comment-only files produce
 `Parsed files: 58` and `Graph files: 55`. Architecture and MCP report 55 graph

@@ -3,6 +3,39 @@ import { readdirSync, statSync, existsSync, lstatSync, realpathSync } from 'fs';
 import { join, relative, basename, parse } from 'path';
 import os from 'os';
 
+const SKIPPED_ENTRIES = new Set(['node_modules', 'vendor', 'dist', 'build', 'packrat']);
+
+/** Hidden files and folders, dependencies and build output are never analysed. */
+export function isSkippedEntry(entry: string): boolean {
+  return entry.startsWith('.') || SKIPPED_ENTRIES.has(entry);
+}
+
+/** Whether a file name belongs to a supported source or build file. */
+export function isSourceFile(entry: string): boolean {
+  const isTypeScript = (entry.endsWith('.ts') || entry.endsWith('.tsx')) && !entry.endsWith('.d.ts');
+  const isJavaScript = entry.endsWith('.js') || entry.endsWith('.jsx') || entry.endsWith('.mjs') || entry.endsWith('.cjs');
+  const isPython = entry.endsWith('.py');
+  const isGo = entry.endsWith('.go') && !entry.endsWith('_test.go');
+  const isRust = entry.endsWith('.rs');
+  const isC = entry.endsWith('.c');
+  const isCpp = entry.endsWith('.cpp') || entry.endsWith('.cc') || entry.endsWith('.cxx') || entry.endsWith('.c++') ||
+    entry.endsWith('.hpp') || entry.endsWith('.hh') || entry.endsWith('.hxx') || entry.endsWith('.h++') ||
+    entry.endsWith('.h') || entry.endsWith('.inl') || entry.endsWith('.ipp');
+  const isCSharp = entry.endsWith('.cs') || entry.endsWith('.csx') || entry.endsWith('.csproj');
+  const isJava = entry.endsWith('.java') || entry === 'pom.xml' || entry === 'build.gradle' || entry === 'build.gradle.kts';
+  const isKotlin = entry.endsWith('.kt') || entry.endsWith('.kts') || entry === 'settings.gradle.kts' || entry === 'settings.gradle';
+  const isPhp = entry.endsWith('.php');
+  const isSwift = entry.endsWith('.swift');
+  const isMojo = entry.endsWith('.mojo') || entry.endsWith('.🔥');
+  const isRuby = entry.endsWith('.rb') || entry.endsWith('.rake') || entry.endsWith('.gemspec') || entry.endsWith('.ru') || entry === 'Gemfile';
+  const isDart = entry.endsWith('.dart') || entry === 'pubspec.yaml' || entry === 'pubspec.lock';
+  const isR = entry.endsWith('.R') || entry.endsWith('.r') || entry.endsWith('.Rmd') || entry.endsWith('.rmd') || entry === 'DESCRIPTION' || entry === 'NAMESPACE' || entry === 'renv.lock';
+  const isCppBuild = entry === 'CMakeLists.txt' || entry === 'conanfile.txt' || entry === 'vcpkg.json';
+  const isHtml = entry.endsWith('.html');
+
+  return isTypeScript || isJavaScript || isPython || isGo || isRust || isC || isCpp || isCSharp || isJava || isKotlin || isPhp || isSwift || isMojo || isRuby || isDart || isR || isCppBuild || isHtml;
+}
+
 export function scanDirectory(
   rootDir: string,
   baseDir: string = rootDir
@@ -15,13 +48,7 @@ export function scanDirectory(
     for (const entry of entries) {
       const fullPath = join(baseDir, entry);
       
-      // Skip hidden directories/files (starting with .)
-      if (entry.startsWith('.')) {
-        continue;
-      }
-      
-      // Skip node_modules, vendor, and common build directories
-      if (entry === 'node_modules' || entry === 'vendor' || entry === 'dist' || entry === 'build' || entry === '.dart_tool' || entry === '.Rproj.user' || entry === 'packrat') {
+      if (isSkippedEntry(entry)) {
         continue;
       }
       
@@ -42,28 +69,7 @@ export function scanDirectory(
         files.push(...scanDirectory(rootDir, fullPath));
       } else if (stats.isFile()) {
         // Include supported source files
-        const isTypeScript = (entry.endsWith('.ts') || entry.endsWith('.tsx')) && !entry.endsWith('.d.ts');
-        const isJavaScript = entry.endsWith('.js') || entry.endsWith('.jsx') || entry.endsWith('.mjs') || entry.endsWith('.cjs');
-        const isPython = entry.endsWith('.py');
-        const isGo = entry.endsWith('.go') && !entry.endsWith('_test.go');
-        const isRust = entry.endsWith('.rs');
-        const isC = entry.endsWith('.c');
-        const isCpp = entry.endsWith('.cpp') || entry.endsWith('.cc') || entry.endsWith('.cxx') || entry.endsWith('.c++') ||
-          entry.endsWith('.hpp') || entry.endsWith('.hh') || entry.endsWith('.hxx') || entry.endsWith('.h++') ||
-          entry.endsWith('.h') || entry.endsWith('.inl') || entry.endsWith('.ipp');
-        const isCSharp = entry.endsWith('.cs') || entry.endsWith('.csx') || entry.endsWith('.csproj');
-        const isJava = entry.endsWith('.java') || entry === 'pom.xml' || entry === 'build.gradle' || entry === 'build.gradle.kts';
-        const isKotlin = entry.endsWith('.kt') || entry.endsWith('.kts') || entry === 'settings.gradle.kts' || entry === 'settings.gradle';
-        const isPhp = entry.endsWith('.php');
-        const isSwift = entry.endsWith('.swift');
-        const isMojo = entry.endsWith('.mojo') || entry.endsWith('.🔥');
-        const isRuby = entry.endsWith('.rb') || entry.endsWith('.rake') || entry.endsWith('.gemspec') || entry.endsWith('.ru') || entry === 'Gemfile';
-        const isDart = entry.endsWith('.dart') || entry === 'pubspec.yaml' || entry === 'pubspec.lock';
-        const isR = entry.endsWith('.R') || entry.endsWith('.r') || entry.endsWith('.Rmd') || entry.endsWith('.rmd') || entry === 'DESCRIPTION' || entry === 'NAMESPACE' || entry === 'renv.lock';
-        const isCppBuild = entry === 'CMakeLists.txt' || entry === 'conanfile.txt' || entry === 'vcpkg.json';
-        const isHtml = entry.endsWith('.html');
-        
-        if (isTypeScript || isJavaScript || isPython || isGo || isRust || isC || isCpp || isCSharp || isJava || isKotlin || isPhp || isSwift || isMojo || isRuby || isDart || isR || isCppBuild || isHtml) {
+        if (isSourceFile(entry)) {
           // Return path relative to root
           files.push(canonicalPath(fullPath, rootDir));
         }

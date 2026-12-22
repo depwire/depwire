@@ -1,25 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-vi.mock('child_process', () => ({ execFileSync: vi.fn() }));
 vi.mock('fs', async (importOriginal) => ({
   ...await importOriginal<typeof import('fs')>(),
   readSync: vi.fn(),
   readFileSync: vi.fn(),
   existsSync: vi.fn(),
 }));
-import { execFileSync } from 'child_process';
 import { readSync, readFileSync, existsSync } from 'fs';
-import { popStash } from '../src/temporal/git.js';
 import { verifyChangeCommand } from '../src/commands/verify-change.js';
 import { discoverJvmModuleRoots } from '../src/parser/jvm-modules.js';
 
 afterEach(() => { vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
 describe('IO failures must reach callers', () => {
-  it('rejects a failed stash restoration', async () => {
-    vi.mocked(execFileSync).mockReturnValueOnce('stash@{0}').mockImplementationOnce(() => { throw new Error('conflict'); });
-    await expect(popStash('/project')).rejects.toThrow('Failed to restore stashed changes');
-  });
-
   it('rejects stdin failure instead of verifying truncated content', async () => {
     const descriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });

@@ -573,6 +573,19 @@ export async function handleToolCall(
   args: Record<string, any>,
   state: DepwireState
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
+  if (name !== "connect_repo") await state.refresh;
+  const warning = state.refreshWarning;
+  const response = await runToolCall(name, args, state);
+  // A separate item, so the answer itself keeps its documented shape.
+  if (warning && state.refreshWarning) response.content.push({ type: "text", text: warning });
+  return response;
+}
+
+async function runToolCall(
+  name: string,
+  args: Record<string, any>,
+  state: DepwireState
+): Promise<{ content: Array<{ type: string; text: string }> }> {
   try {
     let result: any;
 
@@ -1336,7 +1349,6 @@ async function handleVisualizeGraph(
   // Start the visualization server (or get existing URL if already running)
   const { url, alreadyRunning } = await startVizServer(
     vizData,
-    state.graph!,
     state.projectRoot!,
     3456, // Use different port from CLI default to avoid conflicts
     false  // Don't auto-open browser from MCP

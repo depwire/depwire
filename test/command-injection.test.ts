@@ -7,7 +7,7 @@ import { DirectedGraph } from 'graphology';
 import { computeDiff, DiffError } from '../src/core/diff.js';
 import { affectedCommand } from '../src/commands/affected.js';
 import { generateHistory } from '../src/docs/history.js';
-import { checkoutCommit, getCommitLog, restoreOriginal } from '../src/temporal/git.js';
+import { getCommitLog } from '../src/temporal/git.js';
 import { isValidGitRevision } from '../src/utils/git.js';
 
 // Every payload below is a valid argument for the git subcommand it targets and,
@@ -123,10 +123,8 @@ describe('HISTORY.md generation (src/docs/history.ts)', () => {
 });
 
 describe('temporal analysis (src/temporal/git.ts)', () => {
-  it('rejects crafted hashes, branch names and limits', async () => {
+  it('rejects a crafted limit', async () => {
     const dir = makeRepo(); repos.push(dir);
-    await expect(checkoutCommit(dir, SHELL_REF)).rejects.toThrow('Invalid commit hash');
-    await expect(restoreOriginal(dir, SHELL_BRANCH)).rejects.toThrow('Invalid branch name');
     await expect(getCommitLog(dir, `5&echo>${MARKER}` as unknown as number)).rejects.toThrow('Invalid git log limit');
     expect(existsSync(join(dir, MARKER))).toBe(false);
   });

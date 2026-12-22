@@ -7,7 +7,8 @@ import { initParser } from '../src/parser/wasm-init.js';
 import { getParserForFile } from '../src/parser/detect.js';
 import { canonicalParsedFile } from '../src/graph/path-boundary.js';
 import { buildGraph } from '../src/graph/index.js';
-import { getCachedFiles, openCache, updateCache, RESOLUTION_VERSION } from '../src/parser/cache.js';
+import { getCachedFiles, hashContent, openCache, updateCache, RESOLUTION_VERSION } from '../src/parser/cache.js';
+import { fingerprintInputs } from '../src/parser/inputs.js';
 import { verifyChange } from '../src/core/verify-change.js';
 import { runVerifyChangeAction } from '../src/commands/verify-change-action.js';
 import { handleToolCall } from '../src/mcp/tools.js';
@@ -58,8 +59,8 @@ it('enumerable checked and not-applicable metadata survives canonicalization and
     getParserForFile(file)!.parseFile(file, readFileSync(join(root, file), 'utf8'), root), root));
   const db = openCache(root); expect(db).toBeTruthy();
   try {
-    updateCache(db, root, files);
-    const cached = getCachedFiles(db, root, files.map(f => f.filePath));
+    updateCache(db, root, files, new Map(files.map(f => [f.filePath, hashContent(readFileSync(join(root, f.filePath)), 'inputs')])));
+    const cached = getCachedFiles(db, root, files.map(f => f.filePath), 'inputs');
     expect(JSON.stringify([...cached.values()])).toBe(JSON.stringify(files));
     expect(cached.get('broken.ts')!.syntaxErrors![0]).toMatchObject({ file: 'broken.ts', line: 2, text: 'export function broken( { !!!' });
     expect(cached.get('clean.ts')).toMatchObject({ syntaxCheck: 'checked', syntaxErrors: [] });
@@ -97,7 +98,7 @@ it('current-version row missing syntax metadata is a cache miss, never clean', a
   const db = openCache(root);
   try {
     db.prepare('UPDATE file_cache SET parsed_data = ?').run(JSON.stringify({ filePath: 'broken.ts', symbols: [], edges: [] }));
-    expect(getCachedFiles(db, root, ['broken.ts']).size).toBe(0);
+    expect(getCachedFiles(db, root, ['broken.ts'], fingerprintInputs(root)).size).toBe(0);
   } finally { db.close(); }
   expect((await parseProject(root, { useCache: true }))[0].syntaxErrors).toHaveLength(1);
 });

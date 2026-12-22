@@ -274,9 +274,9 @@ Create `test/fixtures/<language>/` with at least 5 test files covering:
 - Cross-file references
 - Language-specific features (decorators, generics, etc.)
 
-### 5. Update the file watcher
+### 5. Register the file extensions
 
-Add the new file extensions to the chokidar watch patterns in `src/watcher.ts`.
+Add the new file extensions to `isSourceFile` in `src/utils/files.ts`. The project scan and the file watcher both use it.
 
 ### 6. Test on a real project
 
