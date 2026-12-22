@@ -1,7 +1,8 @@
 import { DirectedGraph } from 'graphology';
-import { header, timestamp, formatNumber, unorderedList, code } from './templates.js';
+import { header, generatedBy, formatNumber, unorderedList, code } from './templates.js';
 import { SymbolKind } from '../parser/types.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical } from '../graph/order.js';
 
 /**
  * Generate API_SURFACE.md - all exported symbols (public API)
@@ -13,10 +14,9 @@ export function generateApiSurface(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('API Surface');
   output += 'Every exported symbol in the project — the public API.\n\n';
@@ -60,6 +60,11 @@ interface ExportInfo {
   dependentCount: number;
 }
 
+/** Order for exports with the same number of dependents. */
+function compareExports(a: ExportInfo, b: ExportInfo): number {
+  return compareCanonical(a.filePath, b.filePath) || a.line - b.line || compareCanonical(a.name, b.name);
+}
+
 function getExportedSymbols(graph: DirectedGraph): ExportInfo[] {
   const exports: ExportInfo[] = [];
   
@@ -99,7 +104,7 @@ function generateExportsByFile(graph: DirectedGraph): string {
   
   // Sort files by export count descending
   const sortedFiles = Array.from(fileExports.entries())
-    .sort((a, b) => b[1].length - a[1].length);
+    .sort((a, b) => b[1].length - a[1].length || compareCanonical(a[0], b[0]));
   
   let output = '';
   
@@ -107,7 +112,7 @@ function generateExportsByFile(graph: DirectedGraph): string {
     output += header(filePath, 3);
     
     // Sort exports by dependent count descending
-    const sorted = fileExports.sort((a, b) => b.dependentCount - a.dependentCount);
+    const sorted = fileExports.sort((a, b) => b.dependentCount - a.dependentCount || compareExports(a, b));
     
     const items = sorted.map(exp => {
       const depInfo = exp.dependentCount > 0 ? ` — ${formatNumber(exp.dependentCount)} dependents` : '';
@@ -141,7 +146,7 @@ function generateExportsByKind(graph: DirectedGraph): string {
   
   // Sort by count descending
   const sortedKinds = Array.from(kindGroups.entries())
-    .sort((a, b) => b[1].length - a[1].length);
+    .sort((a, b) => b[1].length - a[1].length || compareCanonical(a[0], b[0]));
   
   for (const [kind, kindExports] of sortedKinds) {
     if (kind === 'import' || kind === 'export') continue; // Skip meta symbols
@@ -150,7 +155,7 @@ function generateExportsByKind(graph: DirectedGraph): string {
     
     // Sort by dependent count descending, take top 20
     const sorted = kindExports
-      .sort((a, b) => b.dependentCount - a.dependentCount)
+      .sort((a, b) => b.dependentCount - a.dependentCount || compareExports(a, b))
       .slice(0, 20);
     
     const items = sorted.map(exp => {
@@ -194,7 +199,7 @@ function generateMostUsedExports(graph: DirectedGraph): string {
   // Sort by dependent count descending
   const sorted = exports
     .filter(exp => exp.dependentCount > 0)
-    .sort((a, b) => b.dependentCount - a.dependentCount)
+    .sort((a, b) => b.dependentCount - a.dependentCount || compareExports(a, b))
     .slice(0, 20);
   
   if (sorted.length === 0) {

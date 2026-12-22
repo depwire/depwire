@@ -7,6 +7,7 @@ import { buildGraph } from '../graph/index.js';
 import { countGraphSymbols } from '../graph/counts.js';
 import { findProjectRoot } from '../utils/files.js';
 import { getAffectedFiles, type AffectedFile } from '../graph/queries.js';
+import { compareCanonical } from '../graph/order.js';
 
 export interface AffectedCommandOptions {
   depth?: string;
@@ -85,10 +86,10 @@ export async function affectedCommand(
   }
 
   const affected = Array.from(allAffected.values()).sort(
-    (a, b) => a.depth - b.depth || a.filePath.localeCompare(b.filePath),
+    (a, b) => a.depth - b.depth || compareCanonical(a.filePath, b.filePath),
   );
   const testFiles = Array.from(allTestFiles.values()).sort(
-    (a, b) => a.depth - b.depth || a.filePath.localeCompare(b.filePath),
+    (a, b) => a.depth - b.depth || compareCanonical(a.filePath, b.filePath),
   );
 
   // JSON output

@@ -2,6 +2,7 @@ import { join } from 'path';
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'fs';
 import type { DirectedGraph } from 'graphology';
 import { getArchitectureSummary } from '../graph/queries.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Auto-generate .depwire/AGENTS.md after parse.
@@ -24,7 +25,7 @@ export function generateAgentsMd(
     extCounts.set(ext, (extCounts.get(ext) || 0) + 1);
   });
   const topExts = [...extCounts.entries()]
-    .sort((a, b) => b[1] - a[1])
+    .sort(compareCounts)
     .slice(0, 5)
     .map(([ext]) => ext);
 
@@ -47,7 +48,7 @@ export function generateAgentsMd(
       dirSet.add(parts[0]);
     }
   });
-  const topDirs = [...dirSet].sort();
+  const topDirs = [...dirSet].sort(compareCanonical);
 
   // Build AGENTS.md content
   const lines: string[] = [];

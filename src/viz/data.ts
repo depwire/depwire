@@ -3,6 +3,7 @@ import { basename } from 'path';
 import { getCrossFileEdges, getFileSummary } from '../graph/queries.js';
 import { countGraphSymbols } from '../graph/counts.js';
 import type { VizData, VizFile, VizArc } from './types.js';
+import { compareCanonical } from '../graph/order.js';
 
 export function prepareVizData(graph: DirectedGraph, projectRoot: string): VizData {
   const fileSummary = getFileSummary(graph);
@@ -20,9 +21,9 @@ export function prepareVizData(graph: DirectedGraph, projectRoot: string): VizDa
   // Sort files by directory then by filename
   files.sort((a, b) => {
     if (a.directory !== b.directory) {
-      return a.directory.localeCompare(b.directory);
+      return compareCanonical(a.directory, b.directory);
     }
-    return a.path.localeCompare(b.path);
+    return compareCanonical(a.path, b.path);
   });
   
   // Aggregate edges at file level

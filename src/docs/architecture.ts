@@ -2,8 +2,9 @@ import { formatCyclicGroups } from './cyclic-groups.js';
 import { DirectedGraph } from 'graphology';
 import { dirname } from 'path';
 import { SymbolKind } from '../parser/types.js';
-import { header, timestamp, table, formatNumber, formatPercent, codeBlock, unorderedList } from './templates.js';
+import { header, generatedBy, table, formatNumber, formatPercent, codeBlock, unorderedList } from './templates.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 interface LanguageStats {
   [key: string]: number;
@@ -27,22 +28,18 @@ interface DirectoryStats {
 export function generateArchitecture(
   graph: DirectedGraph,
   projectRoot: string,
-  version: string,
-  parseTime: number
+  version: string
 ): string {
-  const startTime = Date.now();
-  
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
-  output += timestamp(version, now, getFileCount(graph), countGraphSymbols(graph));
+  // Header
+  output += generatedBy(version, getFileCount(graph), countGraphSymbols(graph));
   
   output += header('Architecture Overview');
   
   // 1. Project Summary
   output += header('Project Summary', 2);
-  output += generateProjectSummary(graph, parseTime);
+  output += generateProjectSummary(graph);
   
   // 2. Module Structure
   output += header('Module Structure', 2);
@@ -104,7 +101,7 @@ function getLanguageStats(graph: DirectedGraph): LanguageStats {
   return stats;
 }
 
-function generateProjectSummary(graph: DirectedGraph, parseTime: number): string {
+function generateProjectSummary(graph: DirectedGraph): string {
   const fileCount = getFileCount(graph);
   const symbolCount = countGraphSymbols(graph);
   const edgeCount = graph.size;
@@ -115,12 +112,11 @@ function generateProjectSummary(graph: DirectedGraph, parseTime: number): string
   output += `- **Total Files:** ${formatNumber(fileCount)}\n`;
   output += `- **Total Symbols:** ${formatNumber(symbolCount)}\n`;
   output += `- **Total Edges:** ${formatNumber(edgeCount)}\n`;
-  output += `- **Parse Time:** ${parseTime.toFixed(1)}s\n`;
   
   if (Object.keys(languages).length > 1) {
     output += '\n**Languages:**\n\n';
     const totalFiles = fileCount;
-    for (const [lang, count] of Object.entries(languages).sort((a, b) => b[1] - a[1])) {
+    for (const [lang, count] of Object.entries(languages).sort(compareCounts)) {
       output += `- ${lang}: ${count} files (${formatPercent(count, totalFiles)})\n`;
     }
   }
@@ -248,7 +244,7 @@ function getDirectoryStats(graph: DirectedGraph): DirectoryStats[] {
   });
   
   // Sort by symbol count descending
-  return Array.from(dirMap.values()).sort((a, b) => b.symbolCount - a.symbolCount);
+  return Array.from(dirMap.values()).sort((a, b) => b.symbolCount - a.symbolCount || compareCanonical(a.name, b.name));
 }
 
 function generateEntryPoints(graph: DirectedGraph): string {
@@ -261,7 +257,7 @@ function generateEntryPoints(graph: DirectedGraph): string {
       ...f,
       ratio: f.incomingRefs === 0 ? Infinity : f.outgoingRefs / (f.incomingRefs + 1),
     }))
-    .sort((a, b) => b.ratio - a.ratio)
+    .sort((a, b) => (a.ratio === b.ratio ? 0 : b.ratio - a.ratio) || compareCanonical(a.filePath, b.filePath))
     .slice(0, 5);
   
   if (entryPoints.length === 0) {
@@ -284,7 +280,7 @@ function generateHubFiles(graph: DirectedGraph): string {
   
   // Hub files: high inbound edges (most other files depend on them)
   const hubFiles = fileStats
-    .sort((a, b) => b.incomingRefs - a.incomingRefs)
+    .sort((a, b) => b.incomingRefs - a.incomingRefs || compareCanonical(a.filePath, b.filePath))
     .slice(0, 10);
   
   if (hubFiles.length === 0 || hubFiles[0].incomingRefs === 0) {

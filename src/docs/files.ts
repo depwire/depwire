@@ -1,9 +1,10 @@
 import { canonicalPath } from '../graph/paths.js';
 import { DirectedGraph } from 'graphology';
 import { dirname, basename, relative } from 'path';
-import { header, timestamp, table, formatNumber, formatPercent, unorderedList } from './templates.js';
+import { header, generatedBy, table, formatNumber, formatPercent, unorderedList } from './templates.js';
 import { isExcludedFromOrphanReporting } from '../core/exclusions.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical } from '../graph/order.js';
 
 /**
  * Generate FILES.md - complete file catalog
@@ -15,10 +16,9 @@ export function generateFiles(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('File Catalog');
   output += 'Complete catalog of every file in the project with key metrics.\n\n';
@@ -147,7 +147,7 @@ function generateFileSummaryTable(graph: DirectedGraph): string {
   }
   
   // Sort by directory then file name
-  fileStats.sort((a, b) => a.filePath.localeCompare(b.filePath));
+  fileStats.sort((a, b) => compareCanonical(a.filePath, b.filePath));
   
   const headers = ['File', 'Language', 'Symbols', 'Imports', 'Exports', 'Connections', 'Lines'];
   const rows = fileStats.map(f => [
@@ -202,7 +202,7 @@ function generateDirectoryBreakdown(graph: DirectedGraph): string {
   
   let output = '';
   
-  const sortedDirs = Array.from(dirMap.entries()).sort((a, b) => b[1].fileCount - a[1].fileCount);
+  const sortedDirs = Array.from(dirMap.entries()).sort((a, b) => b[1].fileCount - a[1].fileCount || compareCanonical(a[0], b[0]));
   
   for (const [dir, stats] of sortedDirs) {
     output += `**${dir === '.' ? 'Root' : dir}/**\n\n`;
@@ -222,7 +222,7 @@ function generateFileSizeDistribution(graph: DirectedGraph): string {
   }
   
   // Sort by symbol count
-  const bySymbols = [...fileStats].sort((a, b) => b.symbolCount - a.symbolCount);
+  const bySymbols = [...fileStats].sort((a, b) => b.symbolCount - a.symbolCount || compareCanonical(a.filePath, b.filePath));
   
   let output = '';
   
@@ -292,7 +292,7 @@ function generateHubFiles(graph: DirectedGraph): string {
   // Sort by total connections
   const hubs = fileStats
     .filter(f => f.totalConnections > 0)
-    .sort((a, b) => b.totalConnections - a.totalConnections)
+    .sort((a, b) => b.totalConnections - a.totalConnections || compareCanonical(a.filePath, b.filePath))
     .slice(0, 10);
   
   if (hubs.length === 0) {

@@ -1,8 +1,9 @@
 import { DirectedGraph } from 'graphology';
 import { dirname } from 'path';
-import { header, timestamp, formatNumber, code, codeBlock, unorderedList } from './templates.js';
+import { header, generatedBy, formatNumber, code, codeBlock, unorderedList } from './templates.js';
 import { SymbolKind } from '../parser/types.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Generate CURRENT.md - complete codebase snapshot
@@ -16,10 +17,9 @@ export function generateCurrent(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Complete Codebase Snapshot');
   output += '> **Note:** This is a complete snapshot of the entire codebase. For a high-level overview, see ARCHITECTURE.md.\n\n';
@@ -98,7 +98,7 @@ function generateProjectOverview(graph: DirectedGraph): string {
   
   if (Object.keys(languages).length > 0) {
     output += '\n**Language breakdown:**\n\n';
-    for (const [lang, count] of Object.entries(languages).sort((a, b) => b[1] - a[1])) {
+    for (const [lang, count] of Object.entries(languages).sort(compareCounts)) {
       output += `- ${lang}: ${count} files\n`;
     }
   }
@@ -199,7 +199,7 @@ function generateCompleteFileIndex(graph: DirectedGraph): string {
   }
   
   // Sort by file path
-  fileInfos.sort((a, b) => a.filePath.localeCompare(b.filePath));
+  fileInfos.sort((a, b) => compareCanonical(a.filePath, b.filePath));
   
   // Group by directory
   const dirGroups = new Map<string, FileInfo[]>();
@@ -216,7 +216,7 @@ function generateCompleteFileIndex(graph: DirectedGraph): string {
   
   let output = '';
   
-  for (const [dir, files] of Array.from(dirGroups.entries()).sort()) {
+  for (const [dir, files] of Array.from(dirGroups.entries()).sort((a, b) => compareCanonical(a[0], b[0]))) {
     output += header(dir === 'root' ? 'Root Directory' : `${dir}/`, 3);
     
     for (const file of files) {
@@ -287,13 +287,14 @@ function generateCompleteSymbolIndex(graph: DirectedGraph): string {
   let output = '';
   
   // Sort by kind name
-  const sortedKinds = Array.from(symbolsByKind.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const sortedKinds = Array.from(symbolsByKind.entries()).sort((a, b) => compareCanonical(a[0], b[0]));
   
   for (const [kind, symbols] of sortedKinds) {
     output += header(`${capitalizeKind(kind)}s (${symbols.length})`, 3);
     
     // Sort by name
-    const sorted = symbols.sort((a, b) => a.name.localeCompare(b.name));
+    const sorted = symbols.sort((a, b) => compareCanonical(a.name, b.name)
+      || compareCanonical(a.filePath, b.filePath) || a.line - b.line);
     
     // Limit to first 100 per kind to avoid massive output
     const limit = 100;
@@ -358,7 +359,7 @@ function generateCompleteEdgeList(graph: DirectedGraph): string {
   let output = `Total cross-file edges: ${graph.size}\n\n`;
   
   // Sort by source file
-  const sortedEdges = Array.from(fileEdges.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const sortedEdges = Array.from(fileEdges.entries()).sort((a, b) => compareCanonical(a[0], b[0]));
   
   // Limit to first 50 source files to avoid massive output
   const limit = 50;
@@ -406,7 +407,7 @@ function generateConnectionMatrix(graph: DirectedGraph): string {
     return 'No directory structure detected.\n\n';
   }
   
-  const sortedDirs = Array.from(allDirs).sort();
+  const sortedDirs = Array.from(allDirs).sort(compareCanonical);
   
   // Build matrix
   let output = 'Compact matrix showing which directories depend on which:\n\n';

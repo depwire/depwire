@@ -1,7 +1,8 @@
 import { DirectedGraph } from 'graphology';
 import { basename, dirname } from 'path';
-import { header, timestamp, formatNumber, formatPercent, unorderedList, code, table } from './templates.js';
+import { header, generatedBy, formatNumber, formatPercent, unorderedList, code, table } from './templates.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical } from '../graph/order.js';
 
 /**
  * Generate TESTS.md - test file analysis
@@ -13,10 +14,9 @@ export function generateTests(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Test Analysis');
   output += 'Test file inventory and coverage mapping.\n\n';
@@ -122,7 +122,7 @@ function generateTestFileInventory(graph: DirectedGraph): string {
   let output = `Found ${testFiles.length} test file${testFiles.length === 1 ? '' : 's'}:\n\n`;
   
   // Sort by file path
-  testFiles.sort((a, b) => a.filePath.localeCompare(b.filePath));
+  testFiles.sort((a, b) => compareCanonical(a.filePath, b.filePath));
   
   const headers = ['Test File', 'Language', 'Symbols', 'Functions'];
   const rows = testFiles.map(t => [
@@ -284,7 +284,7 @@ function generateUntestedFiles(graph: DirectedGraph): string {
   const untestedWithConnections = untested.map(f => ({
     filePath: f,
     connections: fileConnections.get(f) || 0,
-  })).sort((a, b) => b.connections - a.connections);
+  })).sort((a, b) => b.connections - a.connections || compareCanonical(a.filePath, b.filePath));
   
   let output = `⚠️ Found ${untested.length} source file${untested.length === 1 ? '' : 's'} without matching test files:\n\n`;
   
@@ -363,7 +363,7 @@ function generateTestCoverageMap(graph: DirectedGraph): string {
   }
   
   // Sort by source file path
-  mappings.sort((a, b) => a.sourceFile.localeCompare(b.sourceFile));
+  mappings.sort((a, b) => compareCanonical(a.sourceFile, b.sourceFile));
   
   const headers = ['Source File', 'Has Test?', 'Test File', 'Symbols'];
   const rows = mappings.slice(0, 30).map(m => [
@@ -433,7 +433,7 @@ function generateTestStatistics(graph: DirectedGraph): string {
     output += '\n**Coverage by directory:**\n\n';
     
     const sortedDirs = Array.from(dirTestCoverage.entries())
-      .sort((a, b) => b[1].total - a[1].total);
+      .sort((a, b) => b[1].total - a[1].total || compareCanonical(a[0], b[0]));
     
     for (const [dir, coverage] of sortedDirs) {
       const percent = formatPercent(coverage.tested, coverage.total);

@@ -2,6 +2,7 @@ import { canonicalPath } from '../graph/paths.js';
 import chalk from "chalk";
 import path from "node:path";
 import type { DeadCodeReport, ConfidenceLevel, DeadSymbol } from "./types.js";
+import { formatNumber } from '../graph/order.js';
 
 export function displayDeadCodeReport(
   report: DeadCodeReport,
@@ -125,7 +126,7 @@ function displayTable(headers: string[], rows: string[][]): void {
 
 function displayStats(report: DeadCodeReport): void {
   console.log(chalk.cyan.bold("\n📊 Summary\n"));
-  console.log(`  Total symbols analyzed: ${chalk.bold((report.totalSymbols ?? 0).toLocaleString())}`);
+  console.log(`  Total symbols analyzed: ${chalk.bold(formatNumber(report.totalSymbols))}`);
   console.log(`  Potentially dead: ${chalk.yellow.bold(report.deadSymbols ?? 0)} (${(report.deadPercentage ?? 0).toFixed(1)}%)`);
   console.log(
     `  By confidence: ${chalk.red(report.byConfidence?.high ?? 0)} high, ` +
@@ -133,7 +134,7 @@ function displayStats(report: DeadCodeReport): void {
   );
 
   const estimatedLines = (report.deadSymbols ?? 0) * 18;
-  console.log(`  Estimated dead code: ${chalk.gray(`~${estimatedLines.toLocaleString()} lines`)}\n`);
+  console.log(`  Estimated dead code: ${chalk.gray(`~${formatNumber(estimatedLines)} lines`)}\n`);
 }
 
 function stripAnsi(str: string): string {

@@ -13,6 +13,7 @@ import {
   type DepwireGraph,
 } from './graph.js';
 import { isCountableSymbol } from './graph/counts.js';
+import { compareCanonical, compareSearchResults } from './graph/order.js';
 
 type SymbolMatch = ReturnType<typeof findSymbols>[number];
 type SimulationAction = Parameters<SimulationEngine['simulate']>[0];
@@ -390,19 +391,7 @@ function handleGetFileContext(
 
 function handleSearchSymbols(query: string, limit: number, graph: DepwireGraph) {
   const results = searchSymbols(graph, query);
-  const queryLower = query.toLowerCase();
-  results.sort((a, b) => {
-    const aName = a.name.toLowerCase();
-    const bName = b.name.toLowerCase();
-    if (aName === queryLower && bName !== queryLower) return -1;
-    if (bName === queryLower && aName !== queryLower) return 1;
-
-    const aStarts = aName.startsWith(queryLower);
-    const bStarts = bName.startsWith(queryLower);
-    if (aStarts && !bStarts) return -1;
-    if (bStarts && !aStarts) return 1;
-    return aName.localeCompare(bName);
-  });
+  results.sort(compareSearchResults(query));
 
   const showing = Math.min(limit, results.length);
   return {
@@ -483,7 +472,7 @@ function handleGetArchitectureSummary(graph: DepwireGraph, projectRoot?: string)
 
   const directories = Array.from(dirMap.entries())
     .map(([name, stats]) => ({ name, ...stats }))
-    .sort((a, b) => b.symbolCount - a.symbolCount);
+    .sort((a, b) => b.symbolCount - a.symbolCount || compareCanonical(a.name, b.name));
   const summaryText = `Project has ${summary.fileCount} graph files with ${summary.symbolCount} symbols and ${summary.edgeCount} edges. The most connected file is ${summary.mostConnectedFiles[0]?.filePath || 'N/A'} with ${summary.mostConnectedFiles[0]?.connections || 0} connections.`;
 
   return {

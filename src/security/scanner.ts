@@ -3,7 +3,7 @@ import type { DirectedGraph } from 'graphology';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { parseProject } from '../parser/index.js';
-import type { SecurityScanResult, SecurityScanOptions, Severity, VulnerabilityClass } from './types.js';
+import type { SecurityFinding, SecurityScanResult, SecurityScanOptions, Severity, VulnerabilityClass } from './types.js';
 import { checkDependencies } from './checks/dependencies.js';
 import { checkInjection } from './checks/injection.js';
 import { checkSecrets } from './checks/secrets.js';
@@ -16,6 +16,7 @@ import { checkFrontend } from './checks/frontend.js';
 import { checkArchitecture } from './checks/architecture.js';
 import { elevateByReachability } from './graph-aware.js';
 import { suppressAllowlistedNativeBindings } from './native-bindings.js';
+import { compareCanonical } from '../graph/order.js';
 
 const SEVERITY_ORDER: Severity[] = ['critical', 'high', 'medium', 'low', 'info'];
 
@@ -81,17 +82,16 @@ export async function scanSecurity(
 
   const suppression = suppressAllowlistedNativeBindings(findings);
   findings = suppression.findings;
-  const suppressed = suppression.suppressed.sort((a, b) => a.file.localeCompare(b.file));
+  const suppressed = suppression.suppressed.sort(compareFindings);
 
   // Apply graph-aware severity elevation
   if (options.graphAware !== false) {
     findings = findings.map(f => elevateByReachability(f, graph, projectRoot));
   }
 
-  // Sort by severity (critical first)
-  findings.sort((a, b) => {
-    return SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity);
-  });
+  // Critical first, then by place, because the ids below follow this order
+  findings.sort((a, b) =>
+    SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || compareFindings(a, b));
 
   // Assign sequential IDs
   findings.forEach((f, i) => {
@@ -130,6 +130,17 @@ export async function scanSecurity(
       skippedReason: dependencySkipReason,
     },
   };
+}
+
+type Sortable = Pick<SecurityFinding, 'file' | 'line' | 'vulnerabilityClass' | 'title' | 'symbol' | 'description'>;
+
+function compareFindings(a: Sortable, b: Sortable): number {
+  return compareCanonical(a.file, b.file)
+    || (a.line ?? 0) - (b.line ?? 0)
+    || compareCanonical(a.vulnerabilityClass, b.vulnerabilityClass)
+    || compareCanonical(a.title, b.title)
+    || compareCanonical(a.symbol ?? '', b.symbol ?? '')
+    || compareCanonical(a.description, b.description);
 }
 
 function detectPackageManager(projectRoot: string): string {

@@ -1,8 +1,9 @@
 import { DirectedGraph } from 'graphology';
 import { basename, extname } from 'path';
 import { SymbolKind } from '../parser/types.js';
-import { header, timestamp, table, formatNumber, formatPercent, unorderedList } from './templates.js';
+import { header, generatedBy, table, formatNumber, formatPercent, unorderedList } from './templates.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCounts } from '../graph/order.js';
 
 /**
  * Generate CONVENTIONS.md
@@ -14,10 +15,9 @@ export function generateConventions(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Code Conventions');
   output += 'Auto-detected coding patterns and conventions in this codebase.\n\n';
@@ -386,14 +386,11 @@ function generateSymbolDistribution(graph: DirectedGraph): string {
   
   const rows: string[][] = [];
   
-  for (const [kind, count] of Object.entries(symbolCounts)) {
+  for (const [kind, count] of Object.entries(symbolCounts).sort(compareCounts)) {
     if (count > 0) {
       rows.push([kind, formatNumber(count), formatPercent(count, total)]);
     }
   }
-  
-  // Sort by count descending
-  rows.sort((a, b) => parseInt(b[1].replace(/,/g, '')) - parseInt(a[1].replace(/,/g, '')));
   
   return table(['Symbol Kind', 'Count', 'Percentage'], rows);
 }

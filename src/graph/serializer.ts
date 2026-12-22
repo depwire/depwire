@@ -1,6 +1,7 @@
 import { canonicalNode, canonicalEdge } from './path-boundary.js';
 import { DirectedGraph } from 'graphology';
 import { ProjectGraph, SymbolNode, SymbolEdge, ReExportSite } from '../parser/types.js';
+import { compareCanonical } from './order.js';
 
 export const GRAPH_FORMAT_VERSION = 2;
 
@@ -65,7 +66,7 @@ export function exportToJSON(graph: DirectedGraph, projectRoot: string): Project
   return {
     formatVersion: GRAPH_FORMAT_VERSION,
     projectRoot,
-    files: Array.from(fileSet).sort(),
+    files: Array.from(fileSet).sort(compareCanonical),
     nodes,
     edges,
     reExportSites: graph.getAttribute('reExportSites') as ReExportSite[] | undefined,

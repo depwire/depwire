@@ -9,7 +9,7 @@ export async function getCommitLog(
     if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
       throw new Error(`Invalid git log limit: ${limit}`);
     }
-    const args = ['log', ...(limit ? ['-n', String(limit)] : []), '--pretty=format:%H|%aI|%s|%an'];
+    const args = ['log', ...(limit ? ['-n', String(limit)] : []), '--pretty=format:%H%x00%aI%x00%s%x00%an'];
     const output = runGit(args, { cwd: dir });
 
     if (!output.trim()) {
@@ -20,7 +20,7 @@ export async function getCommitLog(
       .trim()
       .split('\n')
       .map((line) => {
-        const [hash, date, message, author] = line.split('|');
+        const [hash, date, message, author] = line.split('\0');
         return { hash, date, message, author };
       });
   } catch (error) {

@@ -1,6 +1,7 @@
 import { DirectedGraph } from 'graphology';
-import { header, timestamp, formatNumber, unorderedList, code, table } from './templates.js';
+import { header, generatedBy, formatNumber, unorderedList, code, table } from './templates.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical } from '../graph/order.js';
 
 /**
  * Generate ERRORS.md - error handling patterns
@@ -12,10 +13,9 @@ export function generateErrors(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Error Handling Analysis');
   output += 'Analysis of error handling patterns and error-prone areas in the codebase.\n\n';
@@ -250,7 +250,7 @@ function generateErrorProneFiles(graph: DirectedGraph): string {
   }
   
   // Sort by risk score descending
-  errorProneFiles.sort((a, b) => b.riskScore - a.riskScore);
+  errorProneFiles.sort((a, b) => b.riskScore - a.riskScore || compareCanonical(a.filePath, b.filePath));
   
   if (errorProneFiles.length === 0) {
     return 'No high-risk files detected.\n\n';

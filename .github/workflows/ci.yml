@@ -54,3 +54,70 @@ jobs:
           node-version: latest
       - name: Test release notification workflow offline
         run: python3 test/release-notify-offline.py
+
+  determinism:
+    name: Output on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux, os: ubuntu-latest }
+          - { name: windows, os: windows-latest }
+          # Intel, because GitHub repeatedly had no free arm64 machine for macos-latest.
+          - { name: macos, os: macos-26-intel }
+          - { name: linux-lithuanian, os: ubuntu-latest, args: '--lang lt_LT.UTF-8' }
+          - { name: linux-dubai, os: ubuntu-latest, args: '--tz Asia/Dubai' }
+          - { name: linux-no-cache, os: ubuntu-latest, args: '--no-cache' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Hash every output
+        run: node scripts/check-determinism.mjs --out ${{ matrix.name }}.json --keep output ${{ matrix.args }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hashes-${{ matrix.name }}
+          path: ${{ matrix.name }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: output-${{ matrix.name }}
+          path: output
+          retention-days: 7
+
+  determinism-compare:
+    name: Same output everywhere
+    needs: determinism
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hashes-*
+          path: hashes
+          merge-multiple: true
+      - name: Compare hashes
+        run: node scripts/check-determinism.mjs --compare hashes/linux.json hashes/windows.json hashes/macos.json hashes/linux-lithuanian.json hashes/linux-dubai.json hashes/linux-no-cache.json
+      - name: Download the output to see what differs
+        if: failure()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: output-*
+          path: output
+      - name: Show what differs from Linux
+        if: failure()
+        run: |
+          for run in windows macos linux-lithuanian linux-dubai linux-no-cache; do
+            echo "== $run"
+            diff -r output/output-linux "output/output-$run" | cut -c1-400 | head -60 || true
+          done

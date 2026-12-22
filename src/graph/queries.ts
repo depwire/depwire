@@ -3,6 +3,7 @@ import { DirectedGraph } from 'graphology';
 import { SymbolNode, EdgeKind } from '../parser/types.js';
 import { isExcludedFromOrphanReporting } from '../core/exclusions.js';
 import { countGraphSymbols, isCountableSymbol } from './counts.js';
+import { compareCanonical, compareLocation } from './order.js';
 
 const IMPACT_EDGE_KINDS = new Set<string>([
   'imports', 'calls', 'extends', 'implements', 'inherits', 'decorates',
@@ -84,7 +85,7 @@ export function findSymbols(graph: DirectedGraph, query: string): SymbolMatch[] 
   });
 
   // Sort by dependentCount descending (most impactful first)
-  results.sort((a, b) => b.dependentCount - a.dependentCount);
+  results.sort((a, b) => b.dependentCount - a.dependentCount || compareLocation(a, b));
 
   return results;
 }
@@ -187,7 +188,7 @@ export function getImpact(graph: DirectedGraph, symbolId: string): {
   return {
     directDependents,
     transitiveDependents: allDependents,
-    affectedFiles: Array.from(fileSet).sort(),
+    affectedFiles: Array.from(fileSet).sort(compareCanonical),
   };
 }
 
@@ -291,7 +292,7 @@ export function getFileSummary(graph: DirectedGraph): {
     });
   }
   
-  return result.sort((a, b) => a.filePath.localeCompare(b.filePath));
+  return result.sort((a, b) => compareCanonical(a.filePath, b.filePath));
 }
 
 export function searchSymbols(graph: DirectedGraph, query: string): SymbolNode[] {
@@ -396,7 +397,7 @@ export function getAffectedFiles(
       reason: info.reason,
       isTest: isTestFile(filePath),
     }))
-    .sort((a, b) => a.depth - b.depth || a.filePath.localeCompare(b.filePath));
+    .sort((a, b) => a.depth - b.depth || compareCanonical(a.filePath, b.filePath));
 
   const testFiles = affected.filter(f => f.isTest);
 
@@ -425,7 +426,7 @@ export function getArchitectureSummary(graph: DirectedGraph, projectRoot?: strin
   }));
   
   // Sort by connections descending
-  fileConnections.sort((a, b) => b.connections - a.connections);
+  fileConnections.sort((a, b) => b.connections - a.connections || compareCanonical(a.filePath, b.filePath));
   
   // Find orphan files (no cross-file references)
   // Filter out test fixtures and static assets unless explicitly included

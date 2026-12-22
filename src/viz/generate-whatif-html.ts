@@ -265,8 +265,8 @@ export function generateWhatIfHtml(
 
       // Re-sort files so ghost files are in correct position
       simulatedData.files.sort((a, b) => {
-        if (a.directory !== b.directory) return a.directory.localeCompare(b.directory);
-        return a.path.localeCompare(b.path);
+        if (a.directory !== b.directory) return a.directory < b.directory ? -1 : 1;
+        return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
       });
 
       // Add broken arcs to simulated data

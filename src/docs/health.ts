@@ -1,9 +1,9 @@
-import { HEALTH_METHODOLOGY_CHANGE } from '../graph/cyclic-groups.js';
 import { DirectedGraph } from 'graphology';
-import { header, timestamp, formatNumber, unorderedList, code, table } from './templates.js';
-import { calculateHealthScore, loadHealthHistory } from '../health/index.js';
+import { header, generatedBy, formatNumber, unorderedList, code, table } from './templates.js';
+import { calculateHealthScore } from '../health/index.js';
 import { HealthReport } from '../health/types.js';
 import { countGraphSymbols } from '../graph/counts.js';
+import { compareCounts } from '../graph/order.js';
 
 /**
  * Generate HEALTH.md - dependency health score report
@@ -21,10 +21,9 @@ export function generateHealth(
     return header('Dependency Health Score') + report.summary + '\n';
   }
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Dependency Health Score');
   output += 'Analysis of dependency architecture quality across 6 dimensions.\n\n';
@@ -43,7 +42,8 @@ export function generateHealth(
   
   // 4. Historical Trend
   output += header('Historical Trend', 2);
-  output += generateHistoricalTrend(projectRoot, report);
+  // Past checks are a record of runs, so listing them here would change this file on every run.
+  output += `Run ${code('depwire health')} to compare with the previous check. Past checks are saved in ${code('.depwire/health-history.json')}.\n\n`;
   
   // 5. Detailed Metrics
   output += header('Detailed Metrics', 2);
@@ -82,7 +82,7 @@ function generateOverallScore(report: HealthReport): string {
   output += `- Edges: ${formatNumber(report.projectStats.edges)}\n`;
   
   const langs = Object.entries(report.projectStats.languages)
-    .sort((a, b) => b[1] - a[1])
+    .sort(compareCounts)
     .map(([lang, count]) => `${lang} (${count})`)
     .join(', ');
   output += `- Languages: ${langs}\n\n`;
@@ -113,60 +113,6 @@ function generateRecommendations(recommendations: string[]): string {
   }
   
   return unorderedList(recommendations);
-}
-
-function generateHistoricalTrend(projectRoot: string, currentReport: HealthReport): string {
-  const history = loadHealthHistory(projectRoot);
-  
-  if (history.length < 2) {
-    return 'No historical data available. Run `depwire health` regularly to track trends.\n\n';
-  }
-  
-  let output = `Showing last ${Math.min(history.length, 10)} health checks:\n\n`;
-  
-  const headers = ['Date', 'Score', 'Grade', 'Trend'];
-  const recent = history.slice(-10);
-  
-  const rows = recent.map((entry, idx) => {
-    let trend = '—';
-    if (idx > 0 && entry.dimensions_v && entry.dimensions_v === recent[idx - 1].dimensions_v) {
-      const prev = recent[idx - 1];
-      const delta = entry.score - prev.score;
-      if (delta > 0) {
-        trend = `↑ +${delta}`;
-      } else if (delta < 0) {
-        trend = `↓ ${delta}`;
-      } else {
-        trend = '→ 0';
-      }
-    }
-    
-    return [
-      entry.timestamp.split('T')[0],
-      entry.score.toString(),
-      entry.grade,
-      trend
-    ];
-  });
-  
-  output += table(headers, rows);
-  
-  // Show trend summary
-  const first = recent[0];
-  const last = recent[recent.length - 1];
-  if (!first.dimensions_v || recent.some(entry => entry.dimensions_v !== first.dimensions_v)) return output + '\n' + HEALTH_METHODOLOGY_CHANGE + '\n\n';
-  const totalDelta = last.score - first.score;
-  
-  output += `\n**Trend:** `;
-  if (totalDelta > 0) {
-    output += `📈 Improved by ${totalDelta} points over ${recent.length} checks\n\n`;
-  } else if (totalDelta < 0) {
-    output += `📉 Declined by ${Math.abs(totalDelta)} points over ${recent.length} checks\n\n`;
-  } else {
-    output += `📊 Stable at ${last.score} points over ${recent.length} checks\n\n`;
-  }
-  
-  return output;
 }
 
 function generateDetailedMetrics(dimensions: HealthReport['dimensions']): string {

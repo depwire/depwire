@@ -91,7 +91,7 @@ export async function generateDocs(
       if (docsToGenerate.includes('architecture')) {
         try {
           if (options.verbose) console.log('Generating ARCHITECTURE.md...');
-          const content = generateArchitecture(graph, projectRoot, version, parseTime);
+          const content = generateArchitecture(graph, projectRoot, version);
           const filePath = join(options.outputDir, 'ARCHITECTURE.md');
           writeFileSync(filePath, content, 'utf-8');
           generated.push('ARCHITECTURE.md');
@@ -255,6 +255,8 @@ export async function generateDocs(
       metadata = createMetadata(version, projectRoot, fileCount, symbolCount, edgeCount, docsToGenerate);
     }
     
+    metadata.version = version;
+    metadata.parse_time_seconds = Number(parseTime.toFixed(1));
     saveMetadata(options.outputDir, metadata);
     if (options.verbose) console.log('Saved metadata.json');
     

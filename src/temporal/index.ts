@@ -8,7 +8,7 @@ import { withTemporaryCheckouts } from '../utils/git-worktree.js';
 import { sampleCommits } from './sampler.js';
 import {
   saveSnapshot,
-  loadSnapshot,
+  loadCommitSnapshot,
   loadAllSnapshots,
   createSnapshot,
 } from './snapshots.js';
@@ -16,6 +16,7 @@ import { parseProject } from '../parser/index.js';
 import { buildGraph } from '../graph/index.js';
 import { exportToJSON } from '../graph/serializer.js';
 import { startTemporalServer } from '../viz/temporal-server.js';
+import { formatUtcDate } from '../graph/order.js';
 
 export async function runTemporalAnalysis(
   projectDir: string,
@@ -53,7 +54,7 @@ export async function runTemporalAnalysis(
       const commit = sampledCommits[i];
       const progress = `[${i + 1}/${sampledCommits.length}]`;
 
-      const existingSnapshot = loadSnapshot(commit.hash, outputDir);
+      const existingSnapshot = loadCommitSnapshot(commit, outputDir);
       if (existingSnapshot) {
         if (options.verbose) {
           console.log(
@@ -107,7 +108,7 @@ function printStats(snapshots: TemporalSnapshot[]): void {
   const last = snapshots[snapshots.length - 1];
 
   console.log(
-    `\n  Time Range: ${new Date(first.commitDate).toLocaleDateString()} → ${new Date(last.commitDate).toLocaleDateString()}`
+    `\n  Time Range: ${formatUtcDate(first.commitDate)} → ${formatUtcDate(last.commitDate)}`
   );
 
   console.log(`\n  Growth:`);
@@ -134,7 +135,7 @@ function printStats(snapshots: TemporalSnapshot[]): void {
     const growthCommit = snapshots[maxGrowth.index];
     console.log(`\n  Biggest Growth Period:`);
     console.log(
-      `    +${maxGrowth.files} files at ${new Date(growthCommit.commitDate).toLocaleDateString()}`
+      `    +${maxGrowth.files} files at ${formatUtcDate(growthCommit.commitDate)}`
     );
     console.log(`    ${growthCommit.commitMessage}`);
   }

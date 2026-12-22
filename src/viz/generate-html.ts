@@ -1,4 +1,5 @@
 import type { VizData } from './types.js';
+import { compareCanonical } from '../graph/order.js';
 
 export interface ArcDiagramOptions {
   highlight?: string;
@@ -22,7 +23,7 @@ export function generateArcDiagramHTML(
   let files = [...vizData.files];
   if (maxFiles > 0 && files.length > maxFiles) {
     files = files
-      .sort((a, b) => (b.incomingCount + b.outgoingCount) - (a.incomingCount + a.outgoingCount))
+      .sort((a, b) => (b.incomingCount + b.outgoingCount) - (a.incomingCount + a.outgoingCount) || compareCanonical(a.path, b.path))
       .slice(0, maxFiles);
     
     const filePathSet = new Set(files.map(f => f.path));
