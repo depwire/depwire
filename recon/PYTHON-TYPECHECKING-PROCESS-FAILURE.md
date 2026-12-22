@@ -1,7 +1,7 @@
 # Process-failure record: methodology approval and unexecuted Cloud CI tests
 
 **Status:** Retrospective process record, recorded 2026-11-04
-**Repo:** `/Users/atefataya/Developer/code-graph` (depwire-cli)
+**Repo:** `code-graph` (depwire-cli)
 **Scope:** Two findings: a `dimensions_v` methodology tag changed inside an implementation PR before its contract existed, and the Cloud test workflow failed during setup without executing tests. The Cloud evidence below was inspected read-only through GitHub; this record does not change Cloud code.
 
 ---

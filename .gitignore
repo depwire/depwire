@@ -5,8 +5,12 @@ create-t3-app/
 # macOS
 .DS_Store
 
-# Internal docs (not published in repo root)
-/docs/
+# Internal docs (not published in repo root). No trailing slash: /docs/ would
+# not match a local symlink to the docs checkout.
+/docs
+
+# Verdent agent files
+.verdent/
 
 # Output files from testing
 *-output.json
