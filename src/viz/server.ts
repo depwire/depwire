@@ -3,7 +3,6 @@ import open from 'open';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import { WebSocketServer } from 'ws';
-import type { DirectedGraph } from 'graphology';
 import type { VizData } from './types.js';
 import { watchProject } from '../watcher.js';
 import { prepareVizData } from './data.js';
@@ -50,7 +49,6 @@ async function findAvailablePort(startPort: number, maxAttempts: number = 10): P
 
 export async function startVizServer(
   initialVizData: VizData,
-  graph: DirectedGraph,
   projectRoot: string,
   port: number = 3333,
   shouldOpen: boolean = true,
@@ -119,89 +117,21 @@ export async function startVizServer(
   
   // Start file watcher
   console.error('Starting file watcher...');
+  const refresh = async (filePath: string) => {
+    console.error(`File changed: ${filePath} — re-parsing project...`);
+    try {
+      const parsedFiles = await parseProject(projectRoot, options);
+      vizData = prepareVizData(buildGraph(parsedFiles, projectRoot), projectRoot);
+      broadcastRefresh();
+      console.error(`Graph updated (${vizData.stats.totalSymbols} symbols, ${vizData.stats.totalCrossFileEdges} edges)`);
+    } catch (error) {
+      console.error(`Failed to update graph for ${filePath}:`, error);
+    }
+  };
   const watcher = watchProject(projectRoot, {
-    onFileChanged: async (filePath: string) => {
-      console.error(`File changed: ${filePath} — re-parsing project...`);
-      try {
-        // Re-parse entire project (simplest and most reliable approach)
-        const parsedFiles = await parseProject(projectRoot, options);
-        const newGraph = buildGraph(parsedFiles, projectRoot);
-        
-        // Replace the graph reference (mutations affect the shared reference)
-        // Copy nodes and edges to the existing graph object
-        graph.clear();
-        newGraph.forEachNode((node, attrs) => {
-          graph.addNode(node, attrs);
-        });
-        newGraph.forEachEdge((edge, attrs, source, target) => {
-          graph.addEdge(source, target, attrs);
-        });
-        
-        // Regenerate viz data
-        vizData = prepareVizData(graph, projectRoot);
-        
-        // Notify browser clients
-        broadcastRefresh();
-        
-        console.error(`Graph updated (${vizData.stats.totalSymbols} symbols, ${vizData.stats.totalCrossFileEdges} edges)`);
-      } catch (error) {
-        console.error(`Failed to update graph for ${filePath}:`, error);
-      }
-    },
-    onFileAdded: async (filePath: string) => {
-      console.error(`File added: ${filePath} — re-parsing project...`);
-      try {
-        // Re-parse entire project
-        const parsedFiles = await parseProject(projectRoot, options);
-        const newGraph = buildGraph(parsedFiles, projectRoot);
-        
-        // Replace graph contents
-        graph.clear();
-        newGraph.forEachNode((node, attrs) => {
-          graph.addNode(node, attrs);
-        });
-        newGraph.forEachEdge((edge, attrs, source, target) => {
-          graph.addEdge(source, target, attrs);
-        });
-        
-        // Regenerate viz data
-        vizData = prepareVizData(graph, projectRoot);
-        
-        // Notify browser clients
-        broadcastRefresh();
-        
-        console.error(`Graph updated (${vizData.stats.totalSymbols} symbols, ${vizData.stats.totalCrossFileEdges} edges)`);
-      } catch (error) {
-        console.error(`Failed to update graph for ${filePath}:`, error);
-      }
-    },
-    onFileDeleted: async (filePath: string) => {
-      console.error(`File deleted: ${filePath} — re-parsing project...`);
-      try {
-        // Re-parse entire project
-        const parsedFiles = await parseProject(projectRoot, options);
-        const newGraph = buildGraph(parsedFiles, projectRoot);
-        
-        // Replace graph contents
-        graph.clear();
-        newGraph.forEachNode((node, attrs) => {
-          graph.addNode(node, attrs);
-        });
-        newGraph.forEachEdge((edge, attrs, source, target) => {
-          graph.addEdge(source, target, attrs);
-        });
-        
-        // Regenerate viz data
-        vizData = prepareVizData(graph, projectRoot);
-        
-        // Notify browser clients
-        broadcastRefresh();
-        
-        console.error(`Graph updated (${vizData.stats.totalSymbols} symbols, ${vizData.stats.totalCrossFileEdges} edges)`);
-      } catch (error) {
-        console.error(`Failed to remove ${filePath} from graph:`, error);
-      }
-    },
+    onFileChanged: refresh,
+    onFileAdded: refresh,
+    onFileDeleted: refresh,
   });
   
   // Graceful shutdown

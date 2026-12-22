@@ -4,11 +4,9 @@
  * Shared by CLI command (and potentially MCP tool in future).
  */
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
 import type { DirectedGraph } from 'graphology';
-import { isValidGitRevision, runGit } from '../utils/git.js';
+import { isValidGitRevision } from '../utils/git.js';
+import { git, withTemporaryCheckouts } from '../utils/git-worktree.js';
 import { parseProject } from '../parser/index.js';
 import { buildGraph } from '../graph/index.js';
 import { calculateHealthScore } from '../health/index.js';
@@ -94,18 +92,6 @@ export class DiffError extends Error {
 
 const COMMIT_HASH = /^[0-9a-f]{40,64}$/;
 
-/**
- * Git sets these for hooks. Inherited, they would point the commands below at
- * another repository, or at the user's index instead of the temporary one.
- */
-const GIT_LOCATION_VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
-
-function git(args: readonly string[], cwd: string): string {
-  const env = { ...process.env };
-  for (const name of GIT_LOCATION_VARS) delete env[name];
-  return runGit(args, { cwd, env }).trim();
-}
-
 function isGitRepo(cwd: string): boolean {
   try {
     git(['rev-parse', '--git-dir'], cwd);
@@ -130,33 +116,6 @@ function resolveRef(ref: string, cwd: string): string {
     throw new DiffError(`Invalid git ref: "${ref}"`, 2);
   }
   return resolved;
-}
-
-function checkout(ref: string, args: readonly string[], cwd: string): void {
-  try {
-    git(args, cwd);
-  } catch (err) {
-    const detail = String((err as { stderr?: unknown }).stderr ?? err).trim();
-    throw new DiffError(`Failed to check out "${ref}" in a temporary worktree: ${detail}`, 2);
-  }
-}
-
-/** Remove the temporary worktree and the record git keeps of it. */
-function removeWorktree(worktree: string, tempDir: string, projectRoot: string): void {
-  const unregister = () => git(['worktree', 'remove', '--force', worktree], projectRoot);
-  let registered = true;
-  try {
-    unregister();
-    registered = false;
-  } catch { /* e.g. it was never created, or a file is still open; retried below */ }
-  try {
-    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    if (registered && git(['worktree', 'list', '--porcelain'], projectRoot).includes(tempDir.replace(/\\/g, '/'))) {
-      unregister();
-    }
-  } catch {
-    console.error(`WARNING: Could not remove the temporary worktree at ${tempDir}. Your project was not changed.`);
-  }
 }
 
 interface CommitAnalysis {
@@ -239,32 +198,19 @@ export async function computeDiff(
 
   const resolvedA = resolveRef(commitA, projectRoot);
   const resolvedB = resolveRef(commitB, projectRoot);
-  // Where projectRoot sits inside the repository ('' at the top level).
-  const prefix = git(['rev-parse', '--show-prefix'], projectRoot);
 
   // Step 2: Analyse each commit in a temporary worktree
-  const tempDir = realpathSync(mkdtempSync(join(tmpdir(), 'depwire-diff-')));
-  const worktree = join(tempDir, 'tree');
-  const analysisRoot = join(worktree, prefix);
-  // Repository hooks (post-checkout) must not run for a temporary checkout.
-  const noHooks = ['-c', `core.hooksPath=${join(tempDir, 'no-hooks')}`];
-
-  let a: CommitAnalysis;
-  let b: CommitAnalysis;
-  try {
+  let a!: CommitAnalysis;
+  let b!: CommitAnalysis;
+  const checkoutError = (ref: string, detail: string) =>
+    new DiffError(`Failed to check out "${ref}" in a temporary worktree: ${detail}`, 2);
+  await withTemporaryCheckouts(projectRoot, async checkOut => {
     console.error(`Analyzing ${commitA} (${resolvedA.slice(0, 8)})...`);
-    checkout(commitA, [...noHooks, 'worktree', 'add', '--quiet', '--detach', worktree, resolvedA], projectRoot);
-    mkdirSync(analysisRoot, { recursive: true }); // the folder may not exist in this commit
-    a = await analyzeCheckout(analysisRoot, options);
+    a = await analyzeCheckout(checkOut(resolvedA, detail => checkoutError(commitA, detail)), options);
 
     console.error(`Analyzing ${commitB} (${resolvedB.slice(0, 8)})...`);
-    // --force: the first analysis may have rewritten a tracked .depwire file.
-    checkout(commitB, [...noHooks, 'checkout', '--quiet', '--force', '--detach', resolvedB, '--'], worktree);
-    mkdirSync(analysisRoot, { recursive: true });
-    b = await analyzeCheckout(analysisRoot, options);
-  } finally {
-    removeWorktree(worktree, tempDir, projectRoot);
-  }
+    b = await analyzeCheckout(checkOut(resolvedB, detail => checkoutError(commitB, detail)), options);
+  });
 
   const { files: filesA, symbols: symbolsA, edges: edgesA, health: healthA, security: securityA } = a;
   const { files: filesB, symbols: symbolsB, edges: edgesB, health: healthB, security: securityB } = b;

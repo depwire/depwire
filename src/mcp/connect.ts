@@ -6,9 +6,9 @@ import { tmpdir, homedir } from 'os';
 import { parseProject } from '../parser/index.js';
 import { buildGraph } from '../graph/index.js';
 import { getArchitectureSummary, getCrossFileEdges } from '../graph/queries.js';
-import { watchProject } from '../watcher.js';
 import type { DepwireState } from './state.js';
-import { updateFileInGraph } from '../graph/updater.js';
+import { projectStamp } from '../parser/inputs.js';
+import { watchGraph } from './live-graph.js';
 
 function validateProjectPath(source: string): { valid: boolean; error?: string; missing?: boolean } {
   const resolved = resolve(source);
@@ -222,14 +222,8 @@ export async function connectToRepo(
 
     console.error(`Parsing project at ${projectRoot}...`);
 
-    // Stop old watcher if running
-    if (state.watcher) {
-      console.error("Stopping previous file watcher...");
-      await state.watcher.close();
-      state.watcher = null;
-    }
-
     // Parse the project
+    const stamp = projectStamp(projectRoot);
     const parsedFiles = await parseProject(projectRoot);
     const failedFiles = parsedFiles.errorFiles.length;
 
@@ -254,41 +248,12 @@ export async function connectToRepo(
     console.error(`Parsed ${parsedFiles.length} files`);
     if (failedFiles > 0) console.error(`${failedFiles} files failed`);
 
-    // Start file watcher
+    // Replace the previous project's watcher only now, so a failed connection
+    // leaves that project loaded and still kept up to date.
+    const previousWatcher = state.watcher;
     console.error("Starting file watcher...");
-    state.watcher = watchProject(projectRoot, {
-      onFileChanged: async (filePath: string) => {
-        console.error(`File changed: ${filePath}`);
-        try {
-          await updateFileInGraph(state.graph!, projectRoot, filePath);
-          console.error(`Graph updated for ${filePath}`);
-        } catch (error) {
-          console.error(`Failed to update graph for ${filePath}: ${error}`);
-        }
-      },
-      onFileAdded: async (filePath: string) => {
-        console.error(`File added: ${filePath}`);
-        try {
-          await updateFileInGraph(state.graph!, projectRoot, filePath);
-          console.error(`Graph updated for ${filePath}`);
-        } catch (error) {
-          console.error(`Failed to update graph for ${filePath}: ${error}`);
-        }
-      },
-      onFileDeleted: (filePath: string) => {
-        console.error(`File deleted: ${filePath}`);
-        try {
-          // Remove file from graph
-          const fileNodes = state.graph!.filterNodes((node, attrs) => 
-            attrs.filePath === filePath
-          );
-          fileNodes.forEach(node => state.graph!.dropNode(node));
-          console.error(`Removed ${filePath} from graph`);
-        } catch (error) {
-          console.error(`Failed to remove ${filePath} from graph: ${error}`);
-        }
-      },
-    });
+    watchGraph(state, projectRoot, stamp);
+    await previousWatcher?.close();
 
     // Get architecture summary
     const summary = getArchitectureSummary(graph);

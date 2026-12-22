@@ -576,6 +576,8 @@ export async function handleToolCall(
   try {
     let result: any;
 
+    if (name !== "connect_repo") await state.refresh;
+
     // connect_repo and get_architecture_summary can work without a loaded project
     if (name === "connect_repo") {
       result = await connectToRepo(args.source, args.subdirectory, state);
@@ -1336,7 +1338,6 @@ async function handleVisualizeGraph(
   // Start the visualization server (or get existing URL if already running)
   const { url, alreadyRunning } = await startVizServer(
     vizData,
-    state.graph!,
     state.projectRoot!,
     3456, // Use different port from CLI default to avoid conflicts
     false  // Don't auto-open browser from MCP

@@ -2,13 +2,9 @@ import { join } from 'path';
 import { TemporalOptions, TemporalSnapshot } from './types.js';
 import {
   getCommitLog,
-  getCurrentBranch,
-  checkoutCommit,
-  restoreOriginal,
-  stashChanges,
-  popStash,
   isGitRepo,
 } from './git.js';
+import { withTemporaryCheckouts } from '../utils/git-worktree.js';
 import { sampleCommits } from './sampler.js';
 import {
   saveSnapshot,
@@ -31,31 +27,28 @@ export async function runTemporalAnalysis(
 
   console.log('🔍 Analyzing git history...');
 
-  const originalBranch = await getCurrentBranch(projectDir);
-  const hadStash = await stashChanges(projectDir);
+  const outputDir =
+    options.output || join(projectDir, '.depwire', 'temporal');
 
-  try {
-    const outputDir =
-      options.output || join(projectDir, '.depwire', 'temporal');
+  const commits = await getCommitLog(projectDir);
+  if (commits.length === 0) {
+    throw new Error('No commits found in repository');
+  }
 
-    const commits = await getCommitLog(projectDir);
-    if (commits.length === 0) {
-      throw new Error('No commits found in repository');
-    }
+  console.log(`Found ${commits.length} commits`);
 
-    console.log(`Found ${commits.length} commits`);
+  const sampledCommits = sampleCommits(
+    commits,
+    options.commits,
+    options.strategy
+  );
+  console.log(
+    `Sampled ${sampledCommits.length} commits using ${options.strategy} strategy`
+  );
 
-    const sampledCommits = sampleCommits(
-      commits,
-      options.commits,
-      options.strategy
-    );
-    console.log(
-      `Sampled ${sampledCommits.length} commits using ${options.strategy} strategy`
-    );
+  const snapshots: TemporalSnapshot[] = [];
 
-    const snapshots: TemporalSnapshot[] = [];
-
+  await withTemporaryCheckouts(projectDir, async checkOut => {
     for (let i = 0; i < sampledCommits.length; i++) {
       const commit = sampledCommits[i];
       const progress = `[${i + 1}/${sampledCommits.length}]`;
@@ -77,10 +70,9 @@ export async function runTemporalAnalysis(
         );
       }
 
-      await checkoutCommit(projectDir, commit.hash);
-
-      const parsedFiles = await parseProject(projectDir);
-      const graph = buildGraph(parsedFiles, projectDir);
+      const checkout = checkOut(commit.hash, detail =>
+        new Error(`Failed to check out commit ${commit.hash} in a temporary worktree: ${detail}`));
+      const graph = buildGraph(await parseProject(checkout), checkout);
       const projectGraph = exportToJSON(graph, projectDir);
 
       const snapshot = createSnapshot(
@@ -94,29 +86,18 @@ export async function runTemporalAnalysis(
       saveSnapshot(snapshot, outputDir);
       snapshots.push(snapshot);
     }
+  });
 
-    await restoreOriginal(projectDir, originalBranch);
-    if (hadStash) {
-      await popStash(projectDir);
-    }
+  snapshots.reverse();
 
-    snapshots.reverse();
+  console.log(`✓ Created ${snapshots.length} snapshots`);
 
-    console.log(`✓ Created ${snapshots.length} snapshots`);
-
-    if (options.stats) {
-      printStats(snapshots);
-    }
-
-    console.log('\n🚀 Starting temporal visualization server...');
-    await startTemporalServer(snapshots, projectDir, options.port);
-  } catch (error) {
-    await restoreOriginal(projectDir, originalBranch);
-    if (hadStash) {
-      await popStash(projectDir);
-    }
-    throw error;
+  if (options.stats) {
+    printStats(snapshots);
   }
+
+  console.log('\n🚀 Starting temporal visualization server...');
+  await startTemporalServer(snapshots, projectDir, options.port);
 }
 
 function printStats(snapshots: TemporalSnapshot[]): void {

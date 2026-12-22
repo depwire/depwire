@@ -15,7 +15,9 @@ import { join, resolve, extname } from 'path';
 import { scanDirectory } from '../utils/files.js';
 import { getParserForFile } from './detect.js';
 import { ParsedFile, SymbolNode, SymbolEdge } from './types.js';
-import { openCache, getCachedFiles, updateCache } from './cache.js';
+import { openCache, getCachedFiles, hashContent, updateCache } from './cache.js';
+import { fingerprintInputs } from './inputs.js';
+import { resetResolverCaches } from './resolver.js';
 import { minimatch } from 'minimatch';
 import { initParser } from './wasm-init.js';
 import { discoverJvmModuleRoots } from './jvm-modules.js';
@@ -89,6 +91,7 @@ export async function parseProject(
   // ─── JVM multi-module pre-pass ─────────────────────────────
   // Reset module roots from any previous parseProject() call in this process
   // (ensures isolation when MCP server switches repos, or in test suites).
+  resetResolverCaches();
   resetJavaModuleRoots();
   resetKotlinModuleRoots();
 
@@ -118,6 +121,8 @@ export async function parseProject(
   let cacheDb: ReturnType<typeof openCache> | null = null;
   let cachedMap = new Map<string, ParsedFile>();
   const newlyParsed: ParsedFile[] = [];
+  const newHashes = new Map<string, string>();
+  let inputs = '';
   if (useCache) {
     try {
       cacheDb = openCache(projectRoot);
@@ -126,7 +131,8 @@ export async function parseProject(
       cacheDb = null;
     }
     if (cacheDb) {
-      cachedMap = getCachedFiles(cacheDb, projectRoot, files);
+      inputs = fingerprintInputs(projectRoot);
+      cachedMap = getCachedFiles(cacheDb, projectRoot, files, inputs);
     } else {
       // better-sqlite3 unavailable (e.g. Windows without build tools) — the
       // full parse below still produces correct results.
@@ -181,7 +187,8 @@ export async function parseProject(
       }
       
       // fullPath validated via resolve().startsWith() containment check above
-      const sourceCode = readFileSync(fullPath, 'utf-8');
+      const content = readFileSync(fullPath);
+      const sourceCode = content.toString('utf-8');
 
       const parser = getParserForFile(file, sourceCode);
       if (!parser) {
@@ -194,6 +201,7 @@ export async function parseProject(
       const parsed = canonicalParsedFile(parser.parseFile(file, sourceCode, projectRoot), projectRoot);
       parsedFiles.push(parsed);
       newlyParsed.push(parsed);
+      if (cacheDb) newHashes.set(parsed.filePath, hashContent(content, inputs));
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       errorFiles.push({ path: file, reason });
@@ -204,7 +212,11 @@ export async function parseProject(
   // Persist newly parsed files and report cache effectiveness.
   if (cacheDb) {
     try {
-      updateCache(cacheDb, projectRoot, newlyParsed);
+      // Files that appeared or moved during this parse may have changed how
+      // imports resolved, so those results belong to no single fingerprint.
+      if (newlyParsed.length > 0 && fingerprintInputs(projectRoot) === inputs) {
+        updateCache(cacheDb, projectRoot, newlyParsed, newHashes);
+      }
     } catch (err) {
       console.error(`[Parser] Cache update failed: ${err instanceof Error ? err.message : err}`);
     } finally {

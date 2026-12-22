@@ -15,8 +15,8 @@ import { prepareVizData } from './viz/data.js';
 import { startVizServer } from './viz/server.js';
 import { startMcpServer } from './mcp/server.js';
 import { createEmptyState } from './mcp/state.js';
-import { watchProject } from './watcher.js';
-import { updateFileInGraph } from './graph/updater.js';
+import { projectStamp } from './parser/inputs.js';
+import { watchGraph } from './mcp/live-graph.js';
 import { generateDocs } from './docs/index.js';
 import { calculateHealthScore, getHealthTrend } from './health/index.js';
 import { formatHealthReport, formatUnscoredHealthReport } from './health/display.js';
@@ -363,7 +363,7 @@ program
       
       // Start visualization server
       const port = parseInt(options.port, 10);
-      await startVizServer(vizData, graph, projectRoot, port, options.open, {
+      await startVizServer(vizData, projectRoot, port, options.open, {
         exclude: options.exclude,
         verbose: options.verbose
       });
@@ -437,6 +437,7 @@ program
 
         // Log to stderr only (NEVER stdout - it corrupts MCP protocol)
         let graph: DirectedGraph | null = null;
+        let stamp: string | undefined;
         let incompatibleCacheReason: string | null = null;
 
         // Try loading a pre-parsed graph from depwire-output.json first, so
@@ -516,6 +517,7 @@ program
 
           // Fall back to a full parse.
           console.error(`[Depwire] Parsing project: ${projectRootToConnect}`);
+          stamp = projectStamp(projectRootToConnect);
           const parsedFiles = await parseProject(projectRootToConnect, { useCache: true });
           console.error(`Parsed ${parsedFiles.length} files`);
           graph = buildGraph(parsedFiles, projectRootToConnect);
@@ -530,38 +532,7 @@ program
 
         // Start file watcher
         console.error("Starting file watcher...");
-        state.watcher = watchProject(projectRootToConnect, {
-          onFileChanged: async (filePath: string) => {
-            console.error(`File changed: ${filePath}`);
-            try {
-              await updateFileInGraph(state.graph!, projectRootToConnect, filePath);
-              console.error(`Graph updated for ${filePath}`);
-            } catch (error) {
-              console.error(`Failed to update graph: ${error}`);
-            }
-          },
-          onFileAdded: async (filePath: string) => {
-            console.error(`File added: ${filePath}`);
-            try {
-              await updateFileInGraph(state.graph!, projectRootToConnect, filePath);
-              console.error(`Graph updated for ${filePath}`);
-            } catch (error) {
-              console.error(`Failed to update graph: ${error}`);
-            }
-          },
-          onFileDeleted: (filePath: string) => {
-            console.error(`File deleted: ${filePath}`);
-            try {
-              const fileNodes = state.graph!.filterNodes((node, attrs) => 
-                attrs.filePath === filePath
-              );
-              fileNodes.forEach(node => state.graph!.dropNode(node));
-              console.error(`Removed ${filePath} from graph`);
-            } catch (error) {
-              console.error(`Failed to remove file: ${error}`);
-            }
-          },
-        });
+        watchGraph(state, projectRootToConnect, stamp);
       }
       
       // Start MCP server (communicates via stdin/stdout)

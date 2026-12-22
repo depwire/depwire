@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.29.3] - 2026-12-22
+
+### Fixed
+- **The saved parse cache no longer returns outdated links.** An unchanged file
+  kept its old import results when the file it imports was added later, or when
+  `tsconfig.json` paths or workspace packages changed. Edits after the first
+  4 KB that kept the file size were missed, and so were same-size edits that
+  kept the modification time. Files are now compared in full, and everything is
+  parsed again when the list of files or the path settings change. This affected
+  every command that parses a project except `verify-change`, and `connect_repo`.
+- **A running MCP server now keeps correct answers while files change.** Each
+  change used to be patched into the graph one file at a time. That removed
+  other files' links to the edited file, so `verify_change` could miss a broken
+  import, made several tools return errors until reconnecting, and dropped
+  Python and other non-TypeScript files. The project is now read again after
+  each change and the graph replaced as a whole.
+- The MCP server also notices edits made just after connecting, changes to path
+  settings, and deleted build files. Tool calls wait for a refresh in progress.
+  If `connect_repo` fails, the project already loaded stays up to date.
+- **`depwire temporal` no longer touches your working folder.** It stashed
+  uncommitted changes and checked out every sampled commit in the project. With
+  only untracked files present it then applied an older, unrelated stash. It now
+  uses a temporary git worktree, like `depwire diff`.
+- The file watcher no longer watches `node_modules`, `.git` and build folders.
+  Its ignore patterns had no effect with chokidar 4.
+
+### Changed
+- Adding, moving or deleting a file, or changing path settings, makes the next
+  parse a full one. Ordinary edits still re-parse only the edited files.
+- `depwire temporal` counts committed files only. Snapshots saved earlier in
+  `.depwire/temporal` may include untracked files; delete that folder to rebuild
+  them.
+
+### Not changed
+- No parser, graph format or verify-change verdict changes. RESOLUTION_VERSION
+  stays 14. Cache entries from earlier versions are never reused.
+
 ## [1.29.2] - 2026-12-21
 
 ### Fixed

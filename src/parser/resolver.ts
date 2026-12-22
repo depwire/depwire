@@ -65,6 +65,18 @@ function resolveExtendsPath(extendsValue: string, fromDir: string): string | nul
   return null;
 }
 
+/** A tsconfig file and every file its `extends` chain reaches. */
+export function tsconfigChain(tsconfigPath: string): string[] {
+  const chain: string[] = [];
+  let next: string | null = tsconfigPath;
+  while (next && !chain.includes(next)) {
+    chain.push(next);
+    const parent: unknown = readTsconfigRaw(next)?.extends;
+    next = typeof parent === 'string' ? resolveExtendsPath(parent, dirname(next)) : null;
+  }
+  return chain;
+}
+
 /**
  * Loads the effective compilerOptions.paths/baseUrl for a given tsconfig
  * file, following `extends` chains to fill fields the config itself does
@@ -207,6 +219,17 @@ function tryResolve(basePath: string, projectRoot: string): string | null {
 // itself -- unlike the tsconfig cache this genuinely is project-wide, since
 // package identity doesn't vary by importing file).
 const workspacePackagesCache = new Map<string, Map<string, string>>();
+
+/**
+ * Forget configuration read by an earlier parse. A long-running process (the
+ * MCP server) would otherwise keep resolving with a tsconfig.json or
+ * package.json that has since been edited.
+ */
+export function resetResolverCaches(): void {
+  tsconfigCache.clear();
+  rawTsconfigCache.clear();
+  workspacePackagesCache.clear();
+}
 
 function getWorkspacePackages(projectRoot: string): Map<string, string> {
   const resolvedRoot = resolve(projectRoot);

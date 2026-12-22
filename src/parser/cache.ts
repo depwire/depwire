@@ -8,17 +8,15 @@
  * The cache lives at {projectRoot}/.depwire/cache.db (git-ignored). It contains
  * only derived data — deleting it is always safe and simply forces a cold parse.
  *
- * Cache validity (per file, independent of every other file):
- *   - miss  : no cached row
- *   - miss  : current size  !== cached size
- *   - hit   : current mtime === cached mtime            (fast path)
- *   - hit   : mtime differs but content hash matches     (secondary check)
- *   - miss  : mtime differs and content hash differs
+ * A row is reused only when its content hash matches. That hash covers the whole
+ * file plus the project inputs that decide where imports resolve (see inputs.ts),
+ * so adding, moving or deleting a file, or changing path settings, re-parses
+ * everything. Timestamps are stored but never trusted.
  */
 
 import { createRequire } from 'node:module';
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, openSync, readSync, closeSync, statSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, statSync, rmSync } from 'fs';
 import { join } from 'path';
 import { ParsedFile } from './types.js';
 
@@ -56,9 +54,6 @@ export function isCacheAvailable(): boolean {
   return Database !== null;
 }
 
-/** Number of leading bytes of a file hashed for the secondary content check. */
-const HASH_BYTES = 4096;
-
 function cacheDir(projectRoot: string): string {
   return join(projectRoot, '.depwire');
 }
@@ -67,20 +62,9 @@ function cacheDbPath(projectRoot: string): string {
   return join(cacheDir(projectRoot), 'cache.db');
 }
 
-/**
- * Compute a sha256 hash of the first {@link HASH_BYTES} bytes of a file.
- * Reads only the leading chunk so hashing stays cheap on large files.
- */
-function hashFileHead(absPath: string): string {
-  const buffer = Buffer.alloc(HASH_BYTES);
-  let fd: number | undefined;
-  try {
-    fd = openSync(absPath, 'r');
-    const bytesRead = readSync(fd, buffer, 0, HASH_BYTES, 0);
-    return createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex');
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
+/** Hash of a file's full content together with the project inputs it was parsed under. */
+export function hashContent(content: Buffer, inputs: string): string {
+  return createHash('sha256').update(inputs).update('\0').update(content).digest('hex');
 }
 
 /**
@@ -130,7 +114,6 @@ export function openCache(projectRoot: string): any {
 }
 
 interface CacheRow {
-  mtime: number;
   size: number;
   content_hash: string;
   parsed_data: string;
@@ -142,6 +125,7 @@ interface CacheRow {
  * @param db            Open cache database.
  * @param projectRoot   Absolute project root (used to resolve relative paths).
  * @param relativePaths Project-relative file paths to look up.
+ * @param inputs        Fingerprint of the project inputs for this parse.
  * @returns Map of relative path -> ParsedFile for valid cache hits only.
  *
  * Note: projectRoot is required (and is an intentional addition to the brief's
@@ -151,12 +135,13 @@ interface CacheRow {
 export function getCachedFiles(
   db: any,
   projectRoot: string,
-  relativePaths: string[]
+  relativePaths: string[],
+  inputs: string
 ): Map<string, ParsedFile> {
   const result = new Map<string, ParsedFile>();
   if (!db) return result;
   const select = db.prepare(
-    'SELECT mtime, size, content_hash, parsed_data FROM file_cache WHERE file_path = ?'
+    'SELECT size, content_hash, parsed_data FROM file_cache WHERE file_path = ?'
   );
 
   for (const relPath of relativePaths) {
@@ -164,26 +149,11 @@ export function getCachedFiles(
     if (!row) continue;
 
     const absPath = join(projectRoot, relPath);
-    let stats;
     try {
-      stats = statSync(absPath);
+      if (statSync(absPath).size !== row.size) continue; // definitely changed
+      if (hashContent(readFileSync(absPath), inputs) !== row.content_hash) continue;
     } catch {
-      continue; // file vanished — treat as miss
-    }
-
-    const size = stats.size;
-    if (size !== row.size) continue; // definitely changed
-
-    const mtime = Math.floor(stats.mtimeMs);
-    if (mtime !== row.mtime) {
-      // Secondary check: file touched but content may be identical.
-      let hash: string;
-      try {
-        hash = hashFileHead(absPath);
-      } catch {
-        continue;
-      }
-      if (hash !== row.content_hash) continue; // content actually changed
+      continue; // file vanished or is unreadable — treat as miss
     }
 
     try {
@@ -208,11 +178,14 @@ export function getCachedFiles(
  * @param db          Open cache database.
  * @param projectRoot Absolute project root (resolves relative paths to stat).
  * @param parsedFiles Newly parsed files to persist.
+ * @param hashes      hashContent() of the exact bytes each file was parsed from.
+ *                    Hashing the file again here could record a later edit.
  */
 export function updateCache(
   db: any,
   projectRoot: string,
-  parsedFiles: ParsedFile[]
+  parsedFiles: ParsedFile[],
+  hashes: Map<string, string>
 ): void {
   if (!db) return;
   const upsert = db.prepare(
@@ -227,16 +200,12 @@ export function updateCache(
 
   const writeAll = db.transaction((files: ParsedFile[]) => {
     for (const file of files) {
+      const contentHash = hashes.get(file.filePath);
+      if (!contentHash) continue;
       const absPath = join(projectRoot, file.filePath);
       let stats;
       try {
         stats = statSync(absPath);
-      } catch {
-        continue;
-      }
-      let contentHash: string;
-      try {
-        contentHash = hashFileHead(absPath);
       } catch {
         continue;
       }
