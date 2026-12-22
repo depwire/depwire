@@ -189,4 +189,9 @@ check, and `.depwire/health-history.json` still keeps them all.
 
 - Gates 1 to 3: `scripts/check-determinism.mjs` and the `determinism` jobs in CI.
   Until release B, the script also removes the project path before hashing.
+  It covers the JSON commands, docs, temporal snapshots, page data, MCP answers
+  and library values, and fails when an MCP tool has no check. The one covered
+  tool left out is `update_project_docs`, which always fails in the built server.
+  Durations and the address a page is served on are run details, so they are
+  left out too.
 - Gate 4: `test/determinism.test.ts`.
