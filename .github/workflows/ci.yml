@@ -107,3 +107,16 @@ jobs:
           merge-multiple: true
       - name: Compare hashes
         run: node scripts/check-determinism.mjs --compare hashes/linux.json hashes/windows.json hashes/macos.json hashes/linux-lithuanian.json hashes/linux-dubai.json hashes/linux-no-cache.json
+      - name: Download the output to see what differs
+        if: failure()
+        uses: actions/download-artifact@v4
+        with:
+          pattern: output-*
+          path: output
+      - name: Show what differs from Linux
+        if: failure()
+        run: |
+          for run in windows macos linux-lithuanian linux-dubai linux-no-cache; do
+            echo "== $run"
+            diff -r output/output-linux "output/output-$run" | cut -c1-400 | head -60 || true
+          done
