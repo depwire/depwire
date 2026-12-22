@@ -38,6 +38,7 @@ const KNOWN_BENIGN_CLEAN_ENTRIES = new Set([
   'node_modules/',                           // dependency tree; parser excludes it by convention (empirically: graph sizes here are consistent with exclusion, not the tens of thousands of nodes node_modules would add)
   '.DS_Store', '.github/.DS_Store', 'website/.DS_Store', // macOS Finder metadata, not source
   '.depwire/',                               // this tool's own cache dir
+  '.verdent/',                               // Verdent agent files; markdown plans, not source
   '.mcpregistry_github_token', '.mcpregistry_registry_token', // local auth tokens, not source
   'depwire-output.json', 'depwire.mcpb',     // self-scan / build byproducts, not source
   'dist/', // build output, now properly gitignored end-to-end (previously a partial tracking gap existed for a few dist/*.js files; dist/ is untracked in full as of the #15 depth-score-blowup fix, which removed the stray tracked entries)

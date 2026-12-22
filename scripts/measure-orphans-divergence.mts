@@ -1,3 +1,6 @@
+// Usage: npx tsx scripts/measure-orphans-divergence.mts [project-root ...]
+// Always measures the current directory, then each project root given.
+import { basename, resolve } from 'node:path';
 import { parseProject } from '../src/parser/index.js';
 import { buildGraph } from '../src/graph/index.js';
 import { calculateOrphansScore } from '../src/health/metrics.js';
@@ -17,4 +20,6 @@ async function measure(label: string, projectRoot: string) {
 }
 
 await measure('code-graph', process.cwd());
-await measure('drizzle-orm', '/Users/atefataya/Developer/drizzle-orm');
+for (const root of process.argv.slice(2)) {
+  await measure(basename(resolve(root)), resolve(root));
+}

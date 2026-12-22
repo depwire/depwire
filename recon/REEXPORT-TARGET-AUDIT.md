@@ -28,8 +28,8 @@ The corpus contains only eight mixed statements and one inline-only type stateme
 Redraw command (substitute equivalent checkouts at the pinned SHAs):
 
 ```sh
-node recon/reexport-sample.mjs '{"nest":"/Users/atefataya/Developer/nest","zod":"/Users/atefataya/Developer/zod","drizzle":"/Users/atefataya/Developer/drizzle-orm","tanstack-query":"/tmp/depwire-tanstack-audit","code-graph":"/tmp/depwire-codegraph-baseline"}' > /tmp/reexport-sample.jsonl
-node recon/reexport-sample.mjs '{"nest":"/Users/atefataya/Developer/nest","zod":"/Users/atefataya/Developer/zod","drizzle":"/Users/atefataya/Developer/drizzle-orm","tanstack-query":"/tmp/depwire-tanstack-audit","code-graph":"/tmp/depwire-codegraph-baseline"}' --negative > /tmp/reexport-negative.jsonl
+node recon/reexport-sample.mjs '{"nest":"../nest","zod":"../zod","drizzle":"../drizzle-orm","tanstack-query":"/tmp/depwire-tanstack-audit","code-graph":"/tmp/depwire-codegraph-baseline"}' > /tmp/reexport-sample.jsonl
+node recon/reexport-sample.mjs '{"nest":"../nest","zod":"../zod","drizzle":"../drizzle-orm","tanstack-query":"/tmp/depwire-tanstack-audit","code-graph":"/tmp/depwire-codegraph-baseline"}' --negative > /tmp/reexport-negative.jsonl
 ```
 
 Positive SHA-256: `8587b69ed25783341a150326d2f11cc19e572ea59e1858c34c83a7f04a83d0e5`. Negative SHA-256: `ac2f8ba70a56eef4fe01703f04b43b2518d9b2a9d6c964228179a8903abb224e`. A second positive redraw is byte-identical.
