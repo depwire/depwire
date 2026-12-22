@@ -8,6 +8,8 @@ export interface DepwireState {
   watcher: FSWatcher | null;
   /** Set while a changed project is being read again; tool calls wait for it. */
   refresh?: Promise<void> | null;
+  /** Set when the last refresh was incomplete; added to every tool answer. */
+  refreshWarning?: string | null;
 }
 
 export function createEmptyState(): DepwireState {

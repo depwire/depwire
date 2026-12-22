@@ -8,6 +8,19 @@ import { handleToolCall } from '../src/mcp/tools.js';
 import { createEmptyState, type DepwireState } from '../src/mcp/state.js';
 import { parseProject } from '../src/parser/index.js';
 
+// A file containing this marker fails to parse.
+const UNPARSEABLE = '/* unparseable */';
+vi.mock('../src/parser/detect.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../src/parser/detect.js')>();
+  return {
+    ...original,
+    getParserForFile: (file: string, content?: string) => {
+      if (content?.includes('/* unparseable */')) throw new Error('Aborted()');
+      return original.getParserForFile(file, content);
+    },
+  };
+});
+
 const roots: string[] = [];
 const states: DepwireState[] = [];
 afterEach(async () => {
@@ -152,5 +165,40 @@ describe('the running MCP server follows file changes', { timeout: 30_000 }, () 
     appendFileSync(join(second, 'src/b.ts'), 'export function added() {}\n');
     await expectFresh(state, second);
     expect(state.graph!.getAttribute('projectRoot')).toBe(second);
+  });
+
+  it('keeps the last complete graph, and says so, when a known file cannot be parsed again', async () => {
+    const root = makeProject();
+    const state = await connect(root);
+    await ready(state);
+    const before = state.graph;
+
+    appendFileSync(join(root, 'src/b.ts'), UNPARSEABLE);
+    await vi.waitFor(() => expect(state.refreshWarning).toBeTruthy(), { timeout: 10_000, interval: 50 });
+    expect(state.graph).toBe(before);
+    const { content } = await handleToolCall('get_file_context', { filePath: 'src/b.ts' }, state);
+    expect(JSON.parse(content[0].text).importedBy).toMatchObject([{ file: 'src/a.ts' }]);
+    expect(content[1].text).toMatch(/may be outdated.*src\/b\.ts.*connect_repo/s);
+
+    write(root, 'src/b.ts', 'export function b() { return 2; }\n');
+    await vi.waitFor(() => expect(state.refreshWarning).toBeNull(), { timeout: 10_000, interval: 50 });
+    await expectFresh(state, root);
+    expect((await handleToolCall('list_files', {}, state)).content).toHaveLength(1);
+  });
+
+  it('names a new file that cannot be parsed and still follows the other changes', async () => {
+    const root = makeProject();
+    const state = await connect(root);
+    await ready(state);
+
+    write(root, 'src/broken.ts', UNPARSEABLE);
+    write(root, 'src/c.ts', 'export function c() {}\n');
+    await expectFresh(state, root);
+    expect(state.graph!.hasNode('src/c.ts::c')).toBe(true);
+    const { content } = await handleToolCall('list_files', {}, state);
+    expect(content[1].text).toMatch(/missing from this answer: src\/broken\.ts/);
+
+    expect(await call(state, 'connect_repo', { source: root })).toMatchObject({ errorFiles: [{ path: 'src/broken.ts' }] });
+    expect(state.refreshWarning).toBeNull();
   });
 });

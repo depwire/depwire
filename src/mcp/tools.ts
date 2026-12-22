@@ -573,10 +573,21 @@ export async function handleToolCall(
   args: Record<string, any>,
   state: DepwireState
 ): Promise<{ content: Array<{ type: string; text: string }> }> {
+  if (name !== "connect_repo") await state.refresh;
+  const warning = state.refreshWarning;
+  const response = await runToolCall(name, args, state);
+  // A separate item, so the answer itself keeps its documented shape.
+  if (warning && state.refreshWarning) response.content.push({ type: "text", text: warning });
+  return response;
+}
+
+async function runToolCall(
+  name: string,
+  args: Record<string, any>,
+  state: DepwireState
+): Promise<{ content: Array<{ type: string; text: string }> }> {
   try {
     let result: any;
-
-    if (name !== "connect_repo") await state.refresh;
 
     // connect_repo and get_architecture_summary can work without a loaded project
     if (name === "connect_repo") {

@@ -13,6 +13,9 @@ const SETTLE_MS = 100;
  * tools check, cannot be patched one file at a time. The parse cache keeps this
  * to the files that changed.
  *
+ * A refresh that cannot read a file the current graph contains keeps that graph
+ * and sets `state.refreshWarning`, so callers know the answers may be outdated.
+ *
  * @param loadedStamp projectStamp() taken just before the loaded graph was
  *   parsed. Edits made before the watcher was ready are then picked up as well.
  *   Omit it for a graph loaded from a saved file.
@@ -30,14 +33,26 @@ export function watchGraph(state: DepwireState, projectRoot: string, loadedStamp
     try {
       const nextStamp = projectStamp(projectRoot);
       if (nextStamp === stamp) return;
-      const graph = buildGraph(await parseProject(projectRoot), projectRoot);
+      const parsed = await parseProject(projectRoot);
       if (!isCurrent()) return; // another project was connected meanwhile
+      const failed = parsed.errorFiles.map(({ path }) => path);
+      const known = new Set(state.graph?.mapNodes((_node, attrs) => attrs.filePath));
+      if (failed.some(path => known.has(path))) {
+        throw new Error(`${failed.length} files could not be parsed (${failed.slice(0, 3).join(', ')}${failed.length > 3 ? ', …' : ''})`);
+      }
+      const graph = buildGraph(parsed, projectRoot);
       state.graph = graph;
+      state.refreshWarning = failed.length > 0
+        ? `WARNING: these files could not be parsed and are missing from this answer: ${failed.join(', ')}`
+        : null;
       stamp = nextStamp;
       console.error(`Graph updated (${graph.order} nodes, ${graph.size} edges)`);
     } catch (error) {
       // Keep the last complete graph; the next change tries again.
+      if (!isCurrent()) return;
       console.error(`Failed to update graph: ${error}`);
+      state.refreshWarning = 'WARNING: files changed, but the project could not be read again, so this answer '
+        + `may be outdated. ${error}. Call connect_repo to try again, or restart the MCP server if that fails.`;
     }
   };
 
@@ -58,5 +73,6 @@ export function watchGraph(state: DepwireState, projectRoot: string, loadedStamp
   });
   state.watcher = watcher;
   state.refresh = null; // one for a previously connected project no longer matters
+  state.refreshWarning = null;
   if (loadedStamp !== undefined) watcher.on('ready', requestRefresh);
 }

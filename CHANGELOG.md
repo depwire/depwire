@@ -19,6 +19,12 @@
 - The MCP server also notices edits made just after connecting, changes to path
   settings, and deleted build files. Tool calls wait for a refresh in progress.
   If `connect_repo` fails, the project already loaded stays up to date.
+- **Parsing no longer uses up its memory in a long-running process.** Parsers
+  and syntax trees were never freed, so after enough parsing every file failed
+  with "Aborted()". They are now freed after each file.
+- If a changed project cannot be read again, the MCP server keeps its last
+  complete graph and adds a warning to each answer, as a second text item, until
+  a refresh works. New files that cannot be parsed are named the same way.
 - **`depwire temporal` no longer touches your working folder.** It stashed
   uncommitted changes and checked out every sampled commit in the project. With
   only untracked files present it then applied an older, unrelated stash. It now
