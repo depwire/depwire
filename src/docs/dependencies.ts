@@ -1,9 +1,10 @@
 import { formatCyclicGroups } from './cyclic-groups.js';
 import { DirectedGraph } from 'graphology';
 import { dirname } from 'path';
-import { header, timestamp, table, formatNumber, impactEmoji, codeBlock, unorderedList } from './templates.js';
+import { header, generatedBy, table, formatNumber, impactEmoji, codeBlock, unorderedList } from './templates.js';
 import { analyzeDependencyPaths } from '../graph/dependency-paths.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Generate DEPENDENCIES.md
@@ -15,10 +16,9 @@ export function generateDependencies(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Dependency Map');
   output += 'Complete dependency mapping showing what connects to what.\n\n';
@@ -67,7 +67,7 @@ function generateTypeReferences(graph: DirectedGraph): string {
     ]);
   });
   if (rows.length === 0) return 'No project-local type references detected.\n\n';
-  rows.sort((a, b) => a.join('\0').localeCompare(b.join('\0')));
+  rows.sort((a, b) => compareCanonical(a.join('\0'), b.join('\0')));
   return table(['Source', 'Target', 'Relationship', 'Location'], rows.slice(0, 100));
 }
 
@@ -122,7 +122,7 @@ function generateModuleDependencyMatrix(graph: DirectedGraph): string {
   
   // Sort directories by total edge count and take top 15
   const sortedDirs = Array.from(allDirs)
-    .sort((a, b) => (dirTotalEdges.get(b) || 0) - (dirTotalEdges.get(a) || 0))
+    .sort((a, b) => (dirTotalEdges.get(b) || 0) - (dirTotalEdges.get(a) || 0) || compareCanonical(a, b))
     .slice(0, 15);
   
   if (sortedDirs.length === 0) {
@@ -210,7 +210,8 @@ function generateHighImpactSymbols(graph: DirectedGraph): string {
   });
   
   // Sort by dependent count descending
-  symbolImpact.sort((a, b) => b.dependentCount - a.dependentCount);
+  symbolImpact.sort((a, b) => b.dependentCount - a.dependentCount
+    || compareCanonical(a.filePath, b.filePath) || compareCanonical(a.name, b.name));
   
   const top = symbolImpact.slice(0, 15);
   
@@ -295,13 +296,13 @@ function generateConnectedFilePairs(graph: DirectedGraph): string {
     const targetAttrs = graph.getNodeAttributes(target);
     
     if (sourceAttrs.filePath !== targetAttrs.filePath) {
-      const pair = [sourceAttrs.filePath, targetAttrs.filePath].sort().join(' <-> ');
+      const pair = [sourceAttrs.filePath, targetAttrs.filePath].sort(compareCanonical).join(' <-> ');
       filePairEdges.set(pair, (filePairEdges.get(pair) || 0) + 1);
     }
   });
   
   const pairs = Array.from(filePairEdges.entries())
-    .sort((a, b) => b[1] - a[1])
+    .sort(compareCounts)
     .slice(0, 10);
   
   if (pairs.length === 0) {

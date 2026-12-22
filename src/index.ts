@@ -32,6 +32,7 @@ import { diffCommand } from './commands/diff.js';
 import { affectedCommand } from './commands/affected.js';
 import { promptCommand } from './commands/prompt.js';
 import { writeAgentsMd } from './commands/agents-md.js';
+import { compareCanonical } from './graph/order.js';
 
 // Read version from package.json
 const __filename = fileURLToPath(import.meta.url);
@@ -268,12 +269,12 @@ program
           || !dependent.id.endsWith('::__file__');
         const directDependents = mappedDirectDependents
           .filter(includeDependent)
-          .sort((a, b) => a.id.localeCompare(b.id));
+          .sort((a, b) => compareCanonical(a.id, b.id));
         const transitiveDependents = impact.transitiveDependents
           .map(mapDependent)
           .filter(dependent => dependent.depth >= 2)
           .filter(includeDependent)
-          .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
+          .sort((a, b) => a.depth - b.depth || compareCanonical(a.id, b.id));
         const inDegreeRaw = graph.inDegree(match.id);
 
         console.log(JSON.stringify({

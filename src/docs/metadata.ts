@@ -10,6 +10,8 @@ export interface DocMetadata {
 export interface ProjectMetadata {
   version: string;
   generated_at: string;
+  /** Run details such as this one stay out of the Markdown files. */
+  parse_time_seconds?: number;
   project_path: string;
   file_count: number;
   symbol_count: number;

@@ -1,8 +1,9 @@
 import { DirectedGraph } from 'graphology';
 import { dirname } from 'path';
 import { runGit } from '../utils/git.js';
-import { header, timestamp, formatNumber, unorderedList, code, table } from './templates.js';
+import { header, generatedBy, formatNumber, unorderedList, code, table } from './templates.js';
 import { countGraphSymbols } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Generate HISTORY.md - git history + graph analysis
@@ -14,10 +15,9 @@ export function generateHistory(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Development History');
   output += 'Git history combined with graph analysis showing feature evolution.\n\n';
@@ -144,7 +144,7 @@ function generateFileChurn(projectRoot: string, graph: DirectedGraph): string {
   }
   
   const churnData = Array.from(changeCounts, ([file, changes]) => ({ file, changes }))
-    .sort((a, b) => b.changes - a.changes || a.file.localeCompare(b.file))
+    .sort((a, b) => b.changes - a.changes || compareCanonical(a.file, b.file))
     .slice(0, 20);
   
   if (churnData.length === 0) {
@@ -282,7 +282,7 @@ function generateFileAgeAnalysis(projectRoot: string, graph: DirectedGraph): str
   }
   
   // Sort by date ascending (oldest first)
-  fileAges.sort((a, b) => a.date.getTime() - b.date.getTime());
+  fileAges.sort((a, b) => a.date.getTime() - b.date.getTime() || compareCanonical(a.file, b.file));
   
   let output = '';
   
@@ -331,6 +331,8 @@ function generateContributors(projectRoot: string): string {
       totalCommits += commits;
     }
   }
+  
+  contributorData.sort((a, b) => b.commits - a.commits || compareCanonical(a.name, b.name));
   
   const rows = contributorData.slice(0, 10).map(c => [
     c.name,
@@ -417,7 +419,7 @@ function generateFeatureClusters(graph: DirectedGraph): string {
   }
   
   // Sort by internal edge count descending
-  clusters.sort((a, b) => b.internalEdges - a.internalEdges);
+  clusters.sort((a, b) => b.internalEdges - a.internalEdges || compareCanonical(a.files[0], b.files[0]));
   
   let output = `Detected ${clusters.length} feature cluster${clusters.length === 1 ? '' : 's'} (tightly-connected file groups):\n\n`;
   
@@ -448,7 +450,7 @@ function inferClusterName(files: string[], dir: string): string {
   }
   
   // Find most common word
-  const sortedWords = Array.from(words.entries()).sort((a, b) => b[1] - a[1]);
+  const sortedWords = Array.from(words.entries()).sort(compareCounts);
   
   if (sortedWords.length > 0 && sortedWords[0][1] > 1) {
     return capitalizeFirst(sortedWords[0][0]);

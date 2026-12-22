@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **The same code now gives the same output on every computer.** The order of
+  the saved graph, `affected` and several MCP answers followed the computer's
+  language, and so did every number in the generated docs. Lists now sort by
+  character code, so capital letters come before small ones, and numbers and
+  dates use one fixed format. In some languages `CONVENTIONS.md` also sorted its
+  tables wrongly.
+- **`depwire temporal` picks the same commits in every time zone.** Weekly and
+  monthly sampling grouped commits by local time.
+- A `|` in a commit message no longer cuts the message short and replaces the
+  author. Snapshots saved by earlier versions are corrected when they are read.
+- `DEAD_CODE.md` shows the running Depwire version. It showed the version of
+  whichever npm project started it, or 0.9.7.
+
+### Changed
+- **Generating docs again on unchanged code no longer changes the Markdown
+  files.** The date and parse time moved to `metadata.json`, and the list of past
+  checks left `HEALTH.md`. `depwire health` still compares with the previous
+  check.
+
+### Added
+- CI compares the output of the CLI and the MCP server on Linux, Windows and
+  macOS, in two languages and two time zones, with and without the parse cache.
+  The rules are in `recon/DETERMINISM-CONTRACT.md`.
+
 ## [1.29.3] - 2026-12-22
 
 ### Fixed

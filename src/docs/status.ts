@@ -2,8 +2,9 @@ import { isWithinRoot } from '../graph/paths.js';
 import { DirectedGraph } from 'graphology';
 import { readFileSync, existsSync } from 'fs';
 import { join, resolve } from 'path';
-import { header, timestamp, formatNumber, unorderedList, code, table } from './templates.js';
+import { header, generatedBy, formatNumber, unorderedList, code, table } from './templates.js';
 import { countGraphSymbols } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Generate STATUS.md - TODO/FIXME inventory
@@ -15,10 +16,9 @@ export function generateStatus(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Project Status');
   output += 'TODO/FIXME/HACK inventory showing what\'s implemented vs pending.\n\n';
@@ -198,7 +198,7 @@ function generateTodosByFile(projectRoot: string, graph: DirectedGraph): string 
   let output = `Found ${todos.length} TODO${todos.length === 1 ? '' : 's'} across ${fileGroups.size} file${fileGroups.size === 1 ? '' : 's'}:\n\n`;
   
   // Sort by file path
-  const sortedFiles = Array.from(fileGroups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  const sortedFiles = Array.from(fileGroups.entries()).sort((a, b) => compareCanonical(a[0], b[0]));
   
   for (const [file, fileTodos] of sortedFiles) {
     output += header(file, 3);
@@ -221,7 +221,7 @@ function generateFixmes(projectRoot: string, graph: DirectedGraph): string {
   let output = `⚠️ Found ${fixmes.length} FIXME${fixmes.length === 1 ? '' : 's'} (known broken or urgent issues):\n\n`;
   
   // Sort by file path
-  fixmes.sort((a, b) => a.file.localeCompare(b.file));
+  fixmes.sort((a, b) => compareCanonical(a.file, b.file) || a.line - b.line);
   
   const items = fixmes.map(f => {
     return `[ ] FIXME: ${f.text} (${code(f.file)}:${f.line})`;
@@ -243,7 +243,7 @@ function generateHacks(projectRoot: string, graph: DirectedGraph): string {
   let output = `Found ${hacks.length} HACK${hacks.length === 1 ? '' : 's'} (technical debt - works but needs proper implementation):\n\n`;
   
   // Sort by file path
-  hacks.sort((a, b) => a.file.localeCompare(b.file));
+  hacks.sort((a, b) => compareCanonical(a.file, b.file) || a.line - b.line);
   
   const items = hacks.map(h => {
     return `[ ] HACK: ${h.text} (${code(h.file)}:${h.line})`;
@@ -339,7 +339,9 @@ function generatePriorityMatrix(projectRoot: string, graph: DirectedGraph): stri
       return bPriority - aPriority;
     }
     
-    return b.connections - a.connections;
+    return b.connections - a.connections
+      || compareCanonical(a.comment.file, b.comment.file)
+      || a.comment.line - b.comment.line;
   });
   
   let output = 'Items prioritized by type and file connections:\n\n';
@@ -373,7 +375,7 @@ function generateDeprecated(projectRoot: string, graph: DirectedGraph): string {
   let output = `Found ${deprecated.length} deprecated item${deprecated.length === 1 ? '' : 's'}:\n\n`;
   
   // Sort by file path
-  deprecated.sort((a, b) => a.file.localeCompare(b.file));
+  deprecated.sort((a, b) => compareCanonical(a.file, b.file) || a.line - b.line);
   
   const items = deprecated.map(d => {
     return `DEPRECATED: ${d.text} (${code(d.file)}:${d.line})`;
@@ -466,7 +468,7 @@ function generateCompleteness(projectRoot: string, graph: DirectedGraph): string
   if (dirFiles.size > 1) {
     output += '**Completeness by directory:**\n\n';
     
-    const sortedDirs = Array.from(dirFiles.entries()).sort((a, b) => b[1] - a[1]);
+    const sortedDirs = Array.from(dirFiles.entries()).sort(compareCounts);
     
     for (const [dir, fileCount] of sortedDirs) {
       const todosInDir = dirTodos.get(dir) || 0;

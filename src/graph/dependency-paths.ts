@@ -1,4 +1,5 @@
 import { DirectedGraph } from 'graphology';
+import { compareCanonical } from './order.js';
 
 interface PathCandidate {
   component: number;
@@ -66,6 +67,17 @@ export function analyzeDependencyPaths(
     .filter(([, degree]) => degree === 0)
     .map(([component]) => component);
   const topologicalOrder = getTopologicalOrder(condensedEdges, new Map(condensedInDegree));
+  const firstMember = new Map(Array.from(members, ([component, files]) =>
+    [component, files.reduce((first, file) => compareCanonical(file, first) < 0 ? file : first)]));
+  // Longest first. Equal lengths are ordered by the files along the path.
+  const compareCandidates = (a: PathCandidate, b: PathCandidate): number => {
+    if (a.length !== b.length) return b.length - a.length;
+    for (let x: PathCandidate | undefined = a, y: PathCandidate | undefined = b; x && y && x !== y; x = x.next, y = y.next) {
+      const order = compareCanonical(firstMember.get(x.component)!, firstMember.get(y.component)!);
+      if (order) return order;
+    }
+    return 0;
+  };
   const candidateLimit = Math.max(1, pathLimit);
   const bestFrom = new Map<number, PathCandidate[]>();
 
@@ -84,12 +96,12 @@ export function analyzeDependencyPaths(
       }
     }
 
-    candidates.sort((a, b) => b.length - a.length);
+    candidates.sort(compareCandidates);
     bestFrom.set(component, candidates.slice(0, candidateLimit));
   }
 
   const rootCandidates = roots.flatMap(component => bestFrom.get(component) ?? []);
-  rootCandidates.sort((a, b) => b.length - a.length);
+  rootCandidates.sort(compareCandidates);
 
   const longest = rootCandidates[0];
   const selected = pathLimit > 0 ? rootCandidates.slice(0, pathLimit) : [];

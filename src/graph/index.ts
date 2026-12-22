@@ -3,6 +3,7 @@ import { DirectedGraph } from 'graphology';
 import { ParsedFile, SymbolNode } from '../parser/types.js';
 import { detectCrossLanguageEdges } from '../cross-language/index.js';
 import { assertEdgeReconciliation } from './edge-reconciliation.js';
+import { compareCanonical } from './order.js';
 
 export interface GraphEdgeDrop {
   source: string;
@@ -21,7 +22,7 @@ export function buildGraph(parsedFiles: ParsedFile[], projectRoot?: string): Dir
   graph.setAttribute('projectRoot', projectRoot ?? '');
   graph.setAttribute('parsedFileCount', parsedFileCount);
   graph.setAttribute('reExportSites', parsedFiles.flatMap(file => file.reExportSites ?? [])
-    .sort((a, b) => a.fromFile.localeCompare(b.fromFile) || a.line - b.line || a.specifier.localeCompare(b.specifier)));
+    .sort((a, b) => compareCanonical(a.fromFile, b.fromFile) || a.line - b.line || compareCanonical(a.specifier, b.specifier)));
   
   // First pass: Add all nodes
   for (const file of parsedFiles) {

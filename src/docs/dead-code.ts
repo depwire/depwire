@@ -1,7 +1,7 @@
 import { canonicalPath } from '../graph/paths.js';
 import type { Graph } from "graphology";
 import {
-  timestamp,
+  generatedBy,
   header,
   formatNumber,
   table,
@@ -14,10 +14,10 @@ import path from "node:path";
 export function generateDeadCode(
   graph: Graph,
   projectRoot: string,
-  projectName: string
+  version: string
 ): string {
   if (graph.order === 0) {
-    return header(`${projectName} - Dead Code Analysis`, 1)
+    return header('Dead Code Analysis', 1)
       + 'No parseable files found. Nothing was analyzed, so no dead-code report is available.\n';
   }
   const report = analyzeDeadCode(graph, projectRoot, {
@@ -29,14 +29,11 @@ export function generateDeadCode(
   });
 
   let output = "";
-  output += header(`${projectName} - Dead Code Analysis`, 1);
+  output += header('Dead Code Analysis', 1);
   
-  // Fix: Provide proper arguments to timestamp()
-  const version = process.env.npm_package_version || '0.9.7';
-  const date = new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
   const fileCount = new Set(graph.mapNodes((_id, attrs) => attrs.filePath)).size;
   const symbolCount = report.totalSymbols;
-  output += timestamp(version, date, fileCount, symbolCount);
+  output += generatedBy(version, fileCount, symbolCount);
   output += "\n";
 
   output += header("Summary", 2);

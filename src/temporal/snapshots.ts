@@ -1,9 +1,10 @@
 import { isWithinRoot } from '../graph/paths.js';
 import { writeFileSync, readFileSync, mkdirSync, existsSync, readdirSync } from 'fs';
 import { join, resolve } from 'path';
-import { TemporalSnapshot } from './types.js';
+import { CommitInfo, TemporalSnapshot } from './types.js';
 import { ProjectGraph } from '../parser/types.js';
 import { isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical } from '../graph/order.js';
 
 export function saveSnapshot(
   snapshot: TemporalSnapshot,
@@ -42,6 +43,13 @@ export function loadSnapshot(
   }
 }
 
+/** The saved snapshot of a commit, with the message and author git reports now:
+ *  1.29.3 and earlier saved them wrongly when the message contained "|". */
+export function loadCommitSnapshot(commit: CommitInfo, outputDir: string): TemporalSnapshot | null {
+  const snapshot = loadSnapshot(commit.hash, outputDir);
+  return snapshot && { ...snapshot, commitMessage: commit.message, commitAuthor: commit.author };
+}
+
 export function loadAllSnapshots(outputDir: string): TemporalSnapshot[] {
   if (!existsSync(outputDir)) {
     return [];
@@ -64,6 +72,7 @@ export function loadAllSnapshots(outputDir: string): TemporalSnapshot[] {
   return snapshots.sort(
     (a, b) =>
       new Date(a.commitDate).getTime() - new Date(b.commitDate).getTime()
+      || compareCanonical(a.commitHash, b.commitHash)
   );
 }
 

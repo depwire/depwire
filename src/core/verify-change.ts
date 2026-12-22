@@ -13,6 +13,7 @@ import { initParser } from '../parser/wasm-init.js';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
+import { compareCanonical } from '../graph/order.js';
 
 export interface VerifyChangeInput {
   file_path?: string;
@@ -257,7 +258,7 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
     }
     stage = 'structural verdict';
     result.broken_imports = [...new Map(result.broken_imports.map(b => [JSON.stringify([b.file, b.missing_symbol]), b])).values()];
-    result.affected_files = [...affected].sort(); result.blast_radius = result.affected_files.length;
+    result.affected_files = [...affected].sort(compareCanonical); result.blast_radius = result.affected_files.length;
     stage = 'project syntax census';
     const census = ctx.parsedFiles
       ? { parsed: ctx.parsedFiles, unparsedFiles: ctx.unparsedFiles ?? [],
@@ -277,9 +278,9 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
     const censusIncomplete = census.skippedFiles.some(nullingSkip);
     const skipped = [...new Set([...census.unparsedFiles, ...(ctx.unparsedFiles ?? []),
       ...skipRecords.keys(),
-      ...census.parsed.filter(file => file.syntaxCheck === undefined).map(file => canonicalPath(file.filePath, projectRoot))])].sort();
+      ...census.parsed.filter(file => file.syntaxCheck === undefined).map(file => canonicalPath(file.filePath, projectRoot))])].sort(compareCanonical);
     if (skipped.length && !result.warnings.some(w => w.startsWith('Syntax census incomplete;'))) result.warnings.push(`Syntax census incomplete; skipped files: ${skipped.join(', ')}`);
-    result.skipped_files = [...skipRecords.values()].sort((a, b) => a.file.localeCompare(b.file));
+    result.skipped_files = [...skipRecords.values()].sort((a, b) => compareCanonical(a.file, b.file));
     // Proposed changed content was checked above; baseline records cover the rest.
     // Affected files skipped for a non-nulling reason (exclusion/unsupported) stay
     // covered; parsed-but-unchecked and unaccounted files keep the check incomplete.

@@ -58,7 +58,7 @@ function sampleWeekly(
 
   for (const commit of commits) {
     const date = new Date(commit.date);
-    const year = date.getFullYear();
+    const year = date.getUTCFullYear();
     const week = getWeekNumber(date);
     const key = `${year}-W${week}`;
 
@@ -100,7 +100,7 @@ function sampleMonthly(
 
   for (const commit of commits) {
     const date = new Date(commit.date);
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    const key = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
 
     monthMap.set(key, commit);
   }
@@ -128,7 +128,7 @@ function sampleMonthly(
 
 function getWeekNumber(date: Date): number {
   const d = new Date(
-    Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
   );
   const dayNum = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);

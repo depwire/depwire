@@ -1,7 +1,8 @@
 import { DirectedGraph } from 'graphology';
 import { dirname, relative } from 'path';
-import { header, timestamp, orderedList, unorderedList, code } from './templates.js';
+import { header, generatedBy, orderedList, unorderedList, code } from './templates.js';
 import { countGraphSymbols, isCountableSymbol } from '../graph/counts.js';
+import { compareCanonical, compareCounts } from '../graph/order.js';
 
 /**
  * Generate ONBOARDING.md
@@ -13,10 +14,9 @@ export function generateOnboarding(
 ): string {
   let output = '';
   
-  // Header with timestamp
-  const now = new Date().toISOString().split('T')[0];
+  // Header
   const fileCount = getFileCount(graph);
-  output += timestamp(version, now, fileCount, countGraphSymbols(graph));
+  output += generatedBy(version, fileCount, countGraphSymbols(graph));
   
   output += header('Onboarding Guide');
   output += 'A guide for developers new to this codebase.\n\n';
@@ -88,7 +88,7 @@ function getLanguageStats(graph: DirectedGraph): { [key: string]: number } {
 function generateQuickOrientation(graph: DirectedGraph): string {
   const fileCount = getFileCount(graph);
   const languages = getLanguageStats(graph);
-  const primaryLang = Object.entries(languages).sort((a, b) => b[1] - a[1])[0];
+  const primaryLang = Object.entries(languages).sort(compareCounts)[0];
   
   const dirs = new Set<string>();
   graph.forEachNode((node, attrs) => {
@@ -99,7 +99,7 @@ function generateQuickOrientation(graph: DirectedGraph): string {
     }
   });
   
-  const mainAreas = Array.from(dirs).sort().join(', ');
+  const mainAreas = Array.from(dirs).sort(compareCanonical).join(', ');
   
   let output = '';
   
@@ -132,7 +132,7 @@ function generateReadingOrder(graph: DirectedGraph): string {
   
   const foundation = fileStats
     .filter(f => f.incomingRefs > 0 && f.incomingRefs >= f.outgoingRefs * 2)
-    .sort((a, b) => b.incomingRefs - a.incomingRefs)
+    .sort((a, b) => b.incomingRefs - a.incomingRefs || compareCanonical(a.filePath, b.filePath))
     .slice(0, 3);
   
   const core = fileStats
@@ -142,13 +142,13 @@ function generateReadingOrder(graph: DirectedGraph): string {
       const ratio = f.incomingRefs / (f.outgoingRefs + 0.1);
       return ratio > 0.3 && ratio < 3;
     })
-    .sort((a, b) => (b.incomingRefs + b.outgoingRefs) - (a.incomingRefs + a.outgoingRefs))
+    .sort((a, b) => (b.incomingRefs + b.outgoingRefs) - (a.incomingRefs + a.outgoingRefs) || compareCanonical(a.filePath, b.filePath))
     .slice(0, 5);
   
   const orchestration = fileStats
     .filter(f => !foundation.includes(f) && !core.includes(f))
     .filter(f => f.outgoingRefs > 0 && f.outgoingRefs >= f.incomingRefs * 2)
-    .sort((a, b) => b.outgoingRefs - a.outgoingRefs)
+    .sort((a, b) => b.outgoingRefs - a.outgoingRefs || compareCanonical(a.filePath, b.filePath))
     .slice(0, 3);
   
   if (foundation.length === 0 && core.length === 0 && orchestration.length === 0) {
@@ -336,7 +336,7 @@ function getDirectoryStats(graph: DirectedGraph): DirectoryStats[] {
     }
   });
   
-  return Array.from(dirMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+  return Array.from(dirMap.values()).sort((a, b) => compareCanonical(a.name, b.name));
 }
 
 function inferDirectoryDescription(dir: DirectoryStats, graph: DirectedGraph): string {
@@ -470,7 +470,7 @@ function detectClusters(graph: DirectedGraph): Cluster[] {
     }
   }
   
-  return clusters.sort((a, b) => b.files.length - a.files.length);
+  return clusters.sort((a, b) => b.files.length - a.files.length || compareCanonical(a.files[0], b.files[0]));
 }
 
 function inferClusterName(files: string[]): string {
@@ -487,7 +487,7 @@ function inferClusterName(files: string[]): string {
   }
   
   // Find most common word
-  const sortedWords = Array.from(words.entries()).sort((a, b) => b[1] - a[1]);
+  const sortedWords = Array.from(words.entries()).sort(compareCounts);
   
   if (sortedWords.length > 0 && sortedWords[0][1] > 1) {
     return capitalizeFirst(sortedWords[0][0]);
@@ -526,7 +526,7 @@ function generateHighImpactWarning(graph: DirectedGraph): string {
     }
   }
   
-  highImpactFiles.sort((a, b) => b.dependents - a.dependents);
+  highImpactFiles.sort((a, b) => b.dependents - a.dependents || compareCanonical(a.file, b.file));
   
   if (highImpactFiles.length === 0) {
     return 'No high-impact files detected. Changes should be relatively isolated.\n\n';

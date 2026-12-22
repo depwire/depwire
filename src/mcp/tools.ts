@@ -28,7 +28,7 @@ import { loadMetadata } from "../docs/metadata.js";
 import { calculateHealthScore } from "../health/index.js";
 import { getCommitLog, isGitRepo } from "../temporal/git.js";
 import { sampleCommits } from "../temporal/sampler.js";
-import { loadSnapshot, createSnapshot } from "../temporal/snapshots.js";
+import { loadCommitSnapshot, createSnapshot } from "../temporal/snapshots.js";
 import type { TemporalSnapshot } from "../temporal/types.js";
 import { analyzeDeadCode } from "../dead-code/index.js";
 import { SimulationEngine } from "../simulation/engine.js";
@@ -41,6 +41,7 @@ import { handleReleaseFiles } from "./tools/release-files.js";
 import { handleGetActiveClaims } from "./tools/get-active-claims.js";
 import { handleRecordDecision } from "./tools/record-decision.js";
 import { handleGetDecisions } from "./tools/get-decisions.js";
+import { compareCanonical, compareSearchResults, formatUtcDate } from '../graph/order.js';
 
 interface ToolDefinition {
   name: string;
@@ -1188,25 +1189,7 @@ function handleGetFileContext(filePath: string | undefined, graph: DirectedGraph
 function handleSearchSymbols(query: string, limit: number, graph: DirectedGraph) {
   const results = searchSymbols(graph, query);
   
-  // Sort by relevance
-  const queryLower = query.toLowerCase();
-  results.sort((a, b) => {
-    const aName = a.name.toLowerCase();
-    const bName = b.name.toLowerCase();
-    
-    // Exact match first
-    if (aName === queryLower && bName !== queryLower) return -1;
-    if (bName === queryLower && aName !== queryLower) return 1;
-    
-    // Prefix match second
-    const aStarts = aName.startsWith(queryLower);
-    const bStarts = bName.startsWith(queryLower);
-    if (aStarts && !bStarts) return -1;
-    if (bStarts && !aStarts) return 1;
-    
-    // Then alphabetical
-    return aName.localeCompare(bName);
-  });
+  results.sort(compareSearchResults(query));
   
   const showing = Math.min(limit, results.length);
   
@@ -1295,7 +1278,7 @@ function handleGetArchitectureSummary(graph: DirectedGraph, projectRoot?: string
   
   const directories = Array.from(dirMap.entries())
     .map(([name, stats]) => ({ name, ...stats }))
-    .sort((a, b) => b.symbolCount - a.symbolCount);
+    .sort((a, b) => b.symbolCount - a.symbolCount || compareCanonical(a.name, b.name));
   
   const summaryText = `Project has ${summary.fileCount} graph files with ${summary.symbolCount} symbols and ${summary.edgeCount} edges. The most connected file is ${summary.mostConnectedFiles[0]?.filePath || 'N/A'} with ${summary.mostConnectedFiles[0]?.connections || 0} connections.`;
   
@@ -1358,7 +1341,7 @@ async function handleVisualizeGraph(
   const arcCount = vizData.arcs.filter(a => {
     if (!maxFiles || maxFiles >= vizData.files.length) return true;
     const topFiles = vizData.files
-      .sort((a, b) => (b.incomingCount + b.outgoingCount) - (a.incomingCount + a.outgoingCount))
+      .sort((a, b) => (b.incomingCount + b.outgoingCount) - (a.incomingCount + a.outgoingCount) || compareCanonical(a.path, b.path))
       .slice(0, maxFiles)
       .map(f => f.path);
     return topFiles.includes(a.sourceFile) && topFiles.includes(a.targetFile);
@@ -1583,7 +1566,7 @@ async function handleGetTemporalGraph(
     const outputDir = join(projectRoot, ".depwire", "temporal");
 
     for (const commit of sampledCommits) {
-      const existing = loadSnapshot(commit.hash, outputDir);
+      const existing = loadCommitSnapshot(commit, outputDir);
       if (existing) {
         snapshots.push(existing);
       }
@@ -1645,7 +1628,7 @@ async function handleGetTemporalGraph(
       growth,
       trend,
       biggest_growth_period: biggestGrowth.files > 0 ? biggestGrowth : null,
-      summary: `Analyzed ${snapshots.length} snapshots from ${new Date(first.commitDate).toLocaleDateString()} to ${new Date(last.commitDate).toLocaleDateString()}. Overall trend: ${trend}.`,
+      summary: `Analyzed ${snapshots.length} snapshots from ${formatUtcDate(first.commitDate)} to ${formatUtcDate(last.commitDate)}. Overall trend: ${trend}.`,
     };
   } catch (error) {
     return {

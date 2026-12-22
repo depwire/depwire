@@ -1,4 +1,7 @@
 import type { DirectedGraph } from 'graphology';
+import { compareCanonical } from './order.js';
+
+export { compareCanonical };
 
 export const DIMENSIONS_VERSION = '2026-10-04-python-typechecking-v1' as const;
 export const HEALTH_METHODOLOGY_CHANGE = 'Health methodology changed: Python TYPE_CHECKING imports no longer count as runtime dependencies. Older history may also use the prior cycle methodology. Scores across this boundary are not directly comparable; no improvement or regression delta is shown.';
@@ -28,13 +31,6 @@ export interface CyclicOptions {
   witnessAnchor?: (file: string) => boolean;
 }
 
-/** Unicode scalar ordering, independent of locale and UTF-16 surrogate order. */
-export function compareCanonical(a: string, b: string): number {
-  const x = Array.from(a, c => c.codePointAt(0)!);
-  const y = Array.from(b, c => c.codePointAt(0)!);
-  for (let i = 0; i < Math.min(x.length, y.length); i++) if (x[i] !== y[i]) return x[i] - y[i];
-  return x.length - y.length;
-}
 function compareEvidence(a: CyclicEvidence, b: CyclicEvidence): number {
   for (const key of ['sourceFile','targetFile','sourceSymbol','targetSymbol','kind'] as const) {
     const order = compareCanonical(a[key],b[key]);
