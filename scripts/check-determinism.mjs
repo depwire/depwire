@@ -28,7 +28,9 @@ const symbol = 'src/health/metrics.ts::scoreToGrade';
 const RUN_FIELDS = /"(parsedAt|timestamp|scannedAt|generated_at)":\s*"[^"]*"|"parse_time_seconds":\s*[\d.]+/g;
 
 function compare(files) {
-  const runs = files.map(file => ({ file, hashes: JSON.parse(readFileSync(file, 'utf8')) }));
+  const missing = files.filter(file => !existsSync(file));
+  for (const file of missing) console.error(`MISSING ${file}: that run made no hashes`);
+  const runs = files.filter(file => existsSync(file)).map(file => ({ file, hashes: JSON.parse(readFileSync(file, 'utf8')) }));
   const names = [...new Set(runs.flatMap(run => Object.keys(run.hashes)))].sort();
   const different = names.filter(name => new Set(runs.map(run => run.hashes[name])).size > 1);
   for (const name of different) {
@@ -36,8 +38,8 @@ function compare(files) {
     for (const run of runs) console.error(`  ${run.hashes[name] ?? 'missing'}  ${run.file}`);
   }
   if (names.length === 0) throw new Error('No hashes to compare');
-  if (different.length) process.exit(1);
-  console.log(`${names.length} outputs identical in ${runs.length} runs`);
+  if (!different.length) console.log(`${names.length} outputs identical in ${runs.length} runs`);
+  if (different.length || missing.length) process.exit(1);
 }
 
 function git(cwd, date, ...argv) {
