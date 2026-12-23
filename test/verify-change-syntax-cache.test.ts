@@ -26,7 +26,14 @@ function fixture(files: Record<string, string>, history = false) {
   }
   return root;
 }
+/** The exit code that the CLI set, cleared so that the test run does not end with it. */
+function takeExitCode() {
+  const code = process.exitCode;
+  process.exitCode = undefined;
+  return code;
+}
 afterEach(() => {
+  takeExitCode();
   vi.restoreAllMocks();
   try {
     for (const root of roots) {
@@ -117,9 +124,8 @@ it('broken affected dependency raises a real low deletion to medium through core
   const response = await handleToolCall('verify_change', input, { ...createEmptyState(), projectRoot: root, graph });
   check(JSON.parse(response.content[0].text));
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
   await runVerifyChangeAction(root, { file: 'caller.ts', content: '', json: true, failOnWarnings: true });
-  check(JSON.parse(log.mock.calls.flat().join(''))); expect(exit).toHaveBeenCalledWith(1);
+  check(JSON.parse(log.mock.calls.flat().join(''))); expect(takeExitCode()).toBe(1);
 });
 it('affected syntax gap never lowers high or overrides changed-file error', async () => {
   const root = fixture({ 'caller.ts': caller, 'dep.ts': broken, 'keep.ts': good });
@@ -156,11 +162,10 @@ it('oversized outside file makes census null and names the skipped file without 
 it('oversized changed file leaves all syntax checks null in the CLI envelope', async () => {
   const root = fixture({ 'large.ts': ' '.repeat(1_000_001), 'keep.ts': good });
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
   await runVerifyChangeAction(root, { file: 'large.ts', content: good, json: true });
   const result = JSON.parse(log.mock.calls.flat().join(''));
   expect(result).toMatchObject({ risk_level: 'error', syntax_check: null, coverage_gaps: null, syntax_errors_outside_affected_set: null });
-  expect(result.warnings.join(' ')).toContain('large.ts'); expect(exit).toHaveBeenCalledWith(1);
+  expect(result.warnings.join(' ')).toContain('large.ts'); expect(takeExitCode()).toBe(1);
 });
 
 it('oversized dependent nulls gaps and is listed in skipped_files through real core, fresh MCP load and the CLI action', async () => {
@@ -186,8 +191,7 @@ it('oversized dependent nulls gaps and is listed in skipped_files through real c
     await state.watcher?.close(); state.watcher = null;
   }
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-  const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
   await runVerifyChangeAction(root, { file: 'dep.ts', content: good, json: true, failOnWarnings: true });
   check(JSON.parse(log.mock.calls.flat().join('')));
-  expect(exit).toHaveBeenCalledWith(1);
+  expect(takeExitCode()).toBe(1);
 });

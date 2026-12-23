@@ -57,12 +57,7 @@ function sampleWeekly(
   const weekMap = new Map<string, CommitInfo>();
 
   for (const commit of commits) {
-    const date = new Date(commit.date);
-    const year = date.getUTCFullYear();
-    const week = getWeekNumber(date);
-    const key = `${year}-W${week}`;
-
-    weekMap.set(key, commit);
+    weekMap.set(getWeekKey(new Date(commit.date)), commit);
   }
 
   const weeklyCommits = Array.from(weekMap.values());
@@ -126,12 +121,14 @@ function sampleMonthly(
   return result;
 }
 
-function getWeekNumber(date: Date): number {
+/** ISO week, with the year the week belongs to: 29 December 2025 is in 2026-W1. */
+function getWeekKey(date: Date): string {
   const d = new Date(
     Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())
   );
   const dayNum = d.getUTCDay() || 7;
   d.setUTCDate(d.getUTCDate() + 4 - dayNum);
   const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
-  return Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  const week = Math.ceil(((d.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
+  return `${d.getUTCFullYear()}-W${week}`;
 }

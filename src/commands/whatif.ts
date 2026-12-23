@@ -134,7 +134,7 @@ export async function whatif(dir: string, options: WhatIfOptions): Promise<void>
       };
 
       console.log(JSON.stringify(jsonOutput, null, 2));
-      process.exit(riskLevel === 'HIGH' || riskLevel === 'CRITICAL' ? 1 : 0);
+      process.exitCode = riskLevel === 'HIGH' ? 1 : 0; // not exit(): it drops output a slow reader has not taken yet
       return;
     }
 
@@ -176,7 +176,7 @@ export async function whatif(dir: string, options: WhatIfOptions): Promise<void>
 
       console.log(`  Health: ${result.healthDelta.before} → ${result.healthDelta.after} (${result.healthDelta.delta >= 0 ? '+' : ''}${result.healthDelta.delta} points)`);
 
-      process.exit(riskLevel === 'HIGH' || riskLevel === 'CRITICAL' ? 1 : 0);
+      process.exitCode = riskLevel === 'HIGH' ? 1 : 0; // not exit(): it drops output a slow reader has not taken yet
       return;
     }
 

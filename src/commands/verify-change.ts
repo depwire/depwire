@@ -40,7 +40,7 @@ export async function verifyChangeCommand(
 
   renderVerifyChange(result, options);
   const code = verifyChangeExitCode(result, options.failOnWarnings);
-  if (code) process.exit(code);
+  if (code) process.exitCode = code; // not exit(): it drops output a slow reader has not taken yet
 }
 
 export function verifyChangeExitCode(result: Pick<VerifyChangeOutput, 'risk_level'>, failOnWarnings = false): number {
