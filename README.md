@@ -108,7 +108,7 @@ Depwire provides graph context to AI coding assistants. Parse a project to inspe
 
 Depwire is the context and safety layer for AI-generated code.
 
-Depwire builds a dependency graph from supported source constructs using tree-sitter and serves it to AI assistants through 24 MCP tools.
+Depwire builds a dependency graph from supported source constructs using tree-sitter, with pattern-based parsers for Mojo, Dart, R and Angular templates, and serves it to AI assistants through 24 MCP tools.
 
 How it works:
 
@@ -173,12 +173,12 @@ Five operations:
 ```bash
 depwire whatif . --simulate delete --target src/utils/encode.ts
 depwire whatif . --simulate move --target src/utils/encode.ts --destination src/core/encode.ts
-depwire whatif . --simulate rename --target src/utils/encode.ts --destination src/utils/encoder.ts
-depwire whatif . --simulate split --target src/services/auth.ts --symbols "validateToken,refreshToken"
-depwire whatif . --simulate merge --target src/utils/helpers.ts --merge-target src/utils/formatters.ts
+depwire whatif . --simulate rename --target src/utils/encode.ts --new-name encoder.ts
+depwire whatif . --simulate split --target src/services/auth.ts --new-file src/services/tokens.ts --symbols "validateToken,refreshToken"
+depwire whatif . --simulate merge --target src/utils/helpers.ts --source src/utils/formatters.ts
 ```
 
-Run without `--simulate` to open the browser UI — side-by-side arc diagrams showing current vs simulated state.
+Each command prints the result and opens the browser UI: side-by-side arc diagrams showing current vs simulated state. Add `--no-browser` for text output only. Without `--simulate`, the browser UI opens but no change is simulated.
 
 ---
 
@@ -648,8 +648,8 @@ The hook only runs when a staged file is in a language or build manifest Depwire
 
 Cloud provides a hosted dependency graph, health results, dead-code candidates, and AI codebase chat. Cloud is separate from the local CLI. Its /pr-review endpoint has been disabled since 18 Oct 2026 and returns HTTP 503 without performing analysis or posting a comment.
 
-- Free tier: one public-repository connection. Deleting a repository does not reset the connection counter.
-- Pro ($9.99/month) — unlimited repos, private repo support, AI codebase chat
+- Free tier: one public-repository connection and 20 AI codebase chat messages a day. Deleting a repository does not reset the connection counter.
+- Pro ($9.99/month) — unlimited repos, private repo support, AI codebase chat without the daily message limit
 
 ---
 
@@ -722,7 +722,7 @@ The parser reads source files without modifying or executing them. CLI commands 
 
 - Parses supported grammars with tree-sitter; some languages and Angular templates use pattern-based parsers
 - The local visualization servers bind to 127.0.0.1. The browser pages serve D3 from the local server and make no external requests.
-- Network behaviour and data handling: see **Local** under Privacy above.
+- Network behaviour and data handling: see **Local** under [The infrastructure layer](#the-infrastructure-layer) above.
 - connect_repo rejects listed sensitive paths after canonical path validation; this is not a blanket sandbox for every CLI command.
 
 See [SECURITY.md](SECURITY.md) for full details.
