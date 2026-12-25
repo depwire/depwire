@@ -2,37 +2,62 @@
 
 <div align="center">
 
+**Your AI doesn't know your architecture. Depwire does.**
+
+AI coding tools change files without seeing what depends on them.
+
+Depwire maps the dependencies in your code, so you and your AI assistant can see what a change affects before you make it.
+
 [![npm version](https://img.shields.io/npm/v/depwire-cli?color=00d4aa&label=npm)](https://www.npmjs.com/package/depwire-cli)
 [![npm downloads](https://img.shields.io/npm/dm/depwire-cli?color=00d4aa&label=downloads%2Fmonth)](https://www.npmjs.com/package/depwire-cli)
 [![GitHub stars](https://img.shields.io/github/stars/depwire/depwire?color=00d4aa&style=flat)](https://github.com/depwire/depwire/stargazers)
 [![License](https://img.shields.io/badge/license-BUSL--1.1-00d4aa)](https://github.com/depwire/depwire/blob/main/LICENSE)
 [![MCP Compatible](https://img.shields.io/badge/MCP-24%20tools-00d4aa)](https://github.com/depwire/depwire)
 
-[![16 languages + Angular templates](https://img.shields.io/badge/languages-16%20%2B%20Angular%20templates-0a1a14?style=flat)](https://github.com/depwire/depwire)
-[![TypeScript](https://img.shields.io/badge/TypeScript-✓-3178c6?style=flat)](https://github.com/depwire/depwire)
-[![Python](https://img.shields.io/badge/Python-✓-3776ab?style=flat)](https://github.com/depwire/depwire)
-[![Go](https://img.shields.io/badge/Go-✓-00add8?style=flat)](https://github.com/depwire/depwire)
-[![Rust](https://img.shields.io/badge/Rust-✓-ce422b?style=flat)](https://github.com/depwire/depwire)
-[![Java](https://img.shields.io/badge/Java-✓-f89820?style=flat)](https://github.com/depwire/depwire)
-[![PHP](https://img.shields.io/badge/PHP-✓-777bb4?style=flat)](https://github.com/depwire/depwire)
-[![Ruby](https://img.shields.io/badge/Ruby-✓-cc342d?style=flat)](https://github.com/depwire/depwire)
-[![Dart](https://img.shields.io/badge/Dart-✓-0175c2?style=flat)](https://github.com/depwire/depwire)
-[![R](https://img.shields.io/badge/R-✓-276dc3?style=flat)](https://github.com/depwire/depwire)
-[![+7 more](https://img.shields.io/badge/+7_more-C%2B%2B%20%7C%20C%23%20%7C%20Kotlin%20%7C%20Swift%20%7C%20Mojo%20%7C%20C%20%7C%20JS-555?style=flat)](https://github.com/depwire/depwire)
-[![HTML/Angular](https://img.shields.io/badge/HTML%2FAngular-✓-e34c26?style=flat)](https://github.com/depwire/depwire)
-
-[![YouTube CLI Tutorial](https://img.shields.io/badge/YouTube-CLI%20Tutorial-ff0000?logo=youtube)](https://www.youtube.com/watch?v=ujBg0H3eqpE)
-[![YouTube Cloud Tutorial](https://img.shields.io/badge/YouTube-Cloud%20Tutorial-ff0000?logo=youtube)](https://www.youtube.com/watch?v=wdTJfSRTQu8)
-[![Cloud](https://img.shields.io/badge/cloud-app.depwire.dev-00d4aa)](https://app.depwire.dev)
-[![VS Code Marketplace](https://img.shields.io/badge/VS%20Code-Marketplace-00d4aa?logo=visualstudiocode)](https://marketplace.visualstudio.com/items?itemName=depwire.depwire-vscode)
+![Depwire CLI demo on honojs/hono](./assets/depwire-demo-cli.gif)
 
 </div>
 
-**Your AI doesn't know your architecture. Depwire does.**
+- **See what depends on a file or symbol** before you change it.
+- **Try a move, rename, split, merge or delete** without changing your source files.
+- **Check a proposed edit for broken imports** before you apply it.
+- **Give your AI assistant the same map** through 24 MCP tools.
+- **Find risky code patterns**, with severity that reflects what can reach them.
+- **View your architecture** as an interactive diagram, with a health score from 0 to 100.
+
+## Start here
+
+```bash
+npm install -g depwire-cli
+```
+
+Then run these three commands in your project folder:
+
+```bash
+depwire whatif . --simulate delete --target src/utils/encode.ts   # simulate a change (use one of your own files)
+depwire security                                                  # scan for supported finding patterns
+depwire viz                                                       # view the recorded dependency graph
+```
+
+`depwire security` also runs dependency checks, which may send dependency metadata to package registries and advisory services. Add `--no-dependency-audit` to skip them.
+
+**Using Claude, Cursor or another AI tool?** [Set up the MCP server](#mcp-server--ai-integration).
+
+Watch the [CLI tutorial](https://www.youtube.com/watch?v=ujBg0H3eqpE) or the [Cloud tutorial](https://www.youtube.com/watch?v=wdTJfSRTQu8) · Try [Depwire Cloud](https://app.depwire.dev) · Get the [VS Code extension](https://marketplace.visualstudio.com/items?itemName=depwire.depwire-vscode)
+
+**Node version note:** Node.js 20 reached end of life on 2026-04-30. Node 22 or newer is recommended. On Node 20 the incremental parse cache may be unavailable (`better-sqlite3` 12.x ships no Node 20 prebuilt binaries); depwire then falls back to full parsing with identical results, and the CLI and MCP server are otherwise fully functional. A future major release will raise the `engines` floor to `>=22`.
+
+## The problem
+
+You ask an AI assistant to delete a utility file. It deletes it without a warning.
+
+Then the build fails, because other files still import it.
+
+The assistant saw one file. It did not check the files that use it. This isn't a model problem. It's a context problem.
 
 ## What makes Depwire different
 
-**16 programming languages, plus Angular templates. Depwire parses symbols and builds dependency relationships across the constructs it supports. It records relationships it cannot resolve instead of inventing an edge.**
+**16 programming languages, plus Angular templates.** Depwire parses symbols and builds dependency relationships across the constructs it supports. In TypeScript, JavaScript and Python, it records an import it cannot resolve instead of guessing. Links between an API call and a route are matched by URL path, so some of them can be wrong.
 
 Depwire builds a deterministic dependency graph from source parsing, without embeddings or similarity search. For a proposed change, it traverses the relationships present in that graph to show known dependents, import chains, and health movement. Results depend on the language constructs and files the parser can analyze.
 
@@ -40,13 +65,14 @@ Depwire builds a deterministic dependency graph from source parsing, without emb
 
 ## Contents
 
-- [What makes Depwire different](#what-makes-depwire-different)
-- [Performance evidence](#performance-evidence)
-- [The problem](#the-problem)
 - [Start here](#start-here)
+- [The problem](#the-problem)
+- [What makes Depwire different](#what-makes-depwire-different)
 - [The infrastructure layer](#the-infrastructure-layer)
+- [Performance evidence](#performance-evidence)
 - [Tested on real-world projects](#tested-on-real-world-projects)
 - [What If simulation](#what-if-simulation)
+- [Cross-module dependency intelligence](#cross-module-dependency-intelligence)
 - [Security scanner](#security-scanner)
 - [Pre-action verification](#pre-action-verification)
 - [Structural diff between commits](#structural-diff-between-commits)
@@ -56,50 +82,25 @@ Depwire builds a deterministic dependency graph from source parsing, without emb
 - [MCP server — AI integration](#mcp-server--ai-integration)
 - [Cross-language edge detection](#cross-language-edge-detection)
 - [Architecture health score](#architecture-health-score)
-- [Language support](#language-support)
 - [SDK](#sdk)
-- [Cloud dashboard](#cloud-dashboard)
-- [VSCode Extension](#vscode-extension)
+- [Why Depwire](#why-depwire)
+- [Language support](#language-support)
 - [GitHub Action — PR Impact Analysis](#github-action--pr-impact-analysis)
 - [pre-commit / prek hook](#pre-commit--prek-hook)
-- [Depwire Action Token (DAT)](#depwire-action-token-dat)
+- [Cloud dashboard](#cloud-dashboard)
+- [VSCode Extension](#vscode-extension)
 - [Roadmap](#roadmap)
 - [Security posture](#security-posture)
+- [Contributing](#contributing)
+- [Depwire Action Token (DAT)](#depwire-action-token-dat)
+- [License](#license)
 - [Paths and file counts](#paths-and-file-counts)
 
 ---
 
-Depwire provides graph context to AI coding assistants. Parse a project to inspect recorded relationships, assess health, and simulate a proposed change.
-
-![Depwire CLI demo on honojs/hono](./assets/depwire-demo-cli.gif)
-
-⭐ If Depwire saves you from a broken build, [star the repo](https://github.com/depwire/depwire) — it helps this project grow.
-
----
-
-## Performance evidence
-
-The July agent-benchmark results and derived performance and correctness claims were withdrawn after an audit found an exposed answer key, an incomplete scored file set, and unequal working directories. The linked corrected report records three sessions per arm. These exploratory observations do not establish a general or causal performance advantage. Do not cite conclusions from the withdrawn runs.
-
-[Audit and corrected harness →](https://github.com/depwire/depwire-benchmark)
-
----
-
-## The problem
-
-AI coding tools are getting smarter. But they still have a fundamental blind spot: they don't know your architecture before they touch it.
-
-For example, you ask an AI assistant to delete a utility file. It deletes it without warnings.
-
-Then the build reveals downstream consumers that still import it.
-
-The assistant saw one file without inspecting those consumers.
-
-This isn't a model problem. It's a context problem. The AI is flying blind.
-
----
-
 ## The infrastructure layer
+
+Depwire provides graph context to AI coding assistants. Parse a project to inspect recorded relationships, assess health, and simulate a proposed change.
 
 ![Depwire infrastructure layer](https://raw.githubusercontent.com/depwire/depwire/main/website/assets/depwire_infrastructure_layer.svg)
 
@@ -107,7 +108,7 @@ This isn't a model problem. It's a context problem. The AI is flying blind.
 
 Depwire is the context and safety layer for AI-generated code.
 
-Depwire builds a dependency graph from supported source constructs using tree-sitter and serves it to AI assistants through 24 MCP tools.
+Depwire builds a dependency graph from supported source constructs using tree-sitter, with pattern-based parsers for Mojo, Dart, R and Angular templates, and serves it to AI assistants through 24 MCP tools.
 
 How it works:
 
@@ -118,21 +119,11 @@ How it works:
 
 ---
 
-## Start here
+## Performance evidence
 
-```bash
-npm install -g depwire-cli
-```
+The July agent-benchmark results and derived performance and correctness claims were withdrawn after an audit found an exposed answer key, an incomplete scored file set, and unequal working directories. The linked corrected report records three sessions per arm. These exploratory observations do not establish a general or causal performance advantage. Do not cite conclusions from the withdrawn runs.
 
-Three commands for a supported codebase:
-
-```bash
-depwire whatif     # simulate a proposed change
-depwire security   # scan for supported finding patterns
-depwire viz        # view the recorded dependency graph
-```
-
-**Node version note:** Node.js 20 reached end of life on 2026-04-30. Node 22 or newer is recommended. On Node 20 the incremental parse cache may be unavailable (`better-sqlite3` 12.x ships no Node 20 prebuilt binaries); depwire then falls back to full parsing with identical results, and the CLI and MCP server are otherwise fully functional. A future major release will raise the `engines` floor to `>=22`.
+[Audit and corrected harness →](https://github.com/depwire/depwire-benchmark)
 
 ---
 
@@ -182,12 +173,12 @@ Five operations:
 ```bash
 depwire whatif . --simulate delete --target src/utils/encode.ts
 depwire whatif . --simulate move --target src/utils/encode.ts --destination src/core/encode.ts
-depwire whatif . --simulate rename --target src/utils/encode.ts --destination src/utils/encoder.ts
-depwire whatif . --simulate split --target src/services/auth.ts --symbols "validateToken,refreshToken"
-depwire whatif . --simulate merge --target src/utils/helpers.ts --merge-target src/utils/formatters.ts
+depwire whatif . --simulate rename --target src/utils/encode.ts --new-name encoder.ts
+depwire whatif . --simulate split --target src/services/auth.ts --new-file src/services/tokens.ts --symbols "validateToken,refreshToken"
+depwire whatif . --simulate merge --target src/utils/helpers.ts --source src/utils/formatters.ts
 ```
 
-Run without `--simulate` to open the browser UI — side-by-side arc diagrams showing current vs simulated state.
+Each command prints the result and opens the browser UI: side-by-side arc diagrams showing current vs simulated state. Add `--no-browser` for text output only. Without `--simulate`, the browser UI opens but no change is simulated.
 
 ---
 
@@ -549,6 +540,19 @@ Use the documented public entry points: depwire-cli/sdk for the SDK, depwire-cli
 
 ## Language support
 
+[![16 languages + Angular templates](https://img.shields.io/badge/languages-16%20%2B%20Angular%20templates-0a1a14?style=flat)](https://github.com/depwire/depwire)
+[![TypeScript](https://img.shields.io/badge/TypeScript-✓-3178c6?style=flat)](https://github.com/depwire/depwire)
+[![Python](https://img.shields.io/badge/Python-✓-3776ab?style=flat)](https://github.com/depwire/depwire)
+[![Go](https://img.shields.io/badge/Go-✓-00add8?style=flat)](https://github.com/depwire/depwire)
+[![Rust](https://img.shields.io/badge/Rust-✓-ce422b?style=flat)](https://github.com/depwire/depwire)
+[![Java](https://img.shields.io/badge/Java-✓-f89820?style=flat)](https://github.com/depwire/depwire)
+[![PHP](https://img.shields.io/badge/PHP-✓-777bb4?style=flat)](https://github.com/depwire/depwire)
+[![Ruby](https://img.shields.io/badge/Ruby-✓-cc342d?style=flat)](https://github.com/depwire/depwire)
+[![Dart](https://img.shields.io/badge/Dart-✓-0175c2?style=flat)](https://github.com/depwire/depwire)
+[![R](https://img.shields.io/badge/R-✓-276dc3?style=flat)](https://github.com/depwire/depwire)
+[![+7 more](https://img.shields.io/badge/+7_more-C%2B%2B%20%7C%20C%23%20%7C%20Kotlin%20%7C%20Swift%20%7C%20Mojo%20%7C%20C%20%7C%20JS-555?style=flat)](https://github.com/depwire/depwire)
+[![HTML/Angular](https://img.shields.io/badge/HTML%2FAngular-✓-e34c26?style=flat)](https://github.com/depwire/depwire)
+
 TypeScript, JavaScript, Python, Go, Rust, C, C#, Java, C++, Kotlin, PHP, Swift, Mojo, Ruby, Dart, R — 16 programming languages, plus Angular templates. Cross-language detection covers supported REST API and subprocess patterns. The parser descriptions below name supported constructs; they are not a guarantee that every relationship in an arbitrary repository is captured. The [coverage boundary](recon/COVERAGE-BOUNDARY.md) records checked and unchecked import forms for TypeScript, JavaScript, and Python. An independent [source-AST CI ledger](recon/IMPORT-SITE-LEDGER-GATE.md) checks pinned import and re-export constructs in those three languages; it does not certify capture in arbitrary repositories or other languages.
 
 **Java / JVM** — classes, interfaces, enums, records, annotations, inner classes, anonymous classes, lambda expressions, Maven pom.xml and Gradle build file dependency edges, Spring Boot cross-language edges (@GetMapping, @PostMapping, @RequestMapping), JAX-RS / Jakarta EE route detection, Spring WebFlux RouterFunction support.
@@ -644,8 +648,8 @@ The hook only runs when a staged file is in a language or build manifest Depwire
 
 Cloud provides a hosted dependency graph, health results, dead-code candidates, and AI codebase chat. Cloud is separate from the local CLI. Its /pr-review endpoint has been disabled since 18 Oct 2026 and returns HTTP 503 without performing analysis or posting a comment.
 
-- Free tier: one public-repository connection. Deleting a repository does not reset the connection counter.
-- Pro ($9.99/month) — unlimited repos, private repo support, AI codebase chat
+- Free tier: one public-repository connection and 20 AI codebase chat messages a day. Deleting a repository does not reset the connection counter.
+- Pro ($9.99/month) — unlimited repos, private repo support, AI codebase chat without the daily message limit
 
 ---
 
@@ -718,7 +722,7 @@ The parser reads source files without modifying or executing them. CLI commands 
 
 - Parses supported grammars with tree-sitter; some languages and Angular templates use pattern-based parsers
 - The local visualization servers bind to 127.0.0.1. The browser pages serve D3 from the local server and make no external requests.
-- Network behaviour and data handling: see **Local** under Privacy above.
+- Network behaviour and data handling: see **Local** under [The infrastructure layer](#the-infrastructure-layer) above.
 - connect_repo rejects listed sensitive paths after canonical path validation; this is not a blanket sandbox for every CLI command.
 
 See [SECURITY.md](SECURITY.md) for full details.
@@ -726,6 +730,8 @@ See [SECURITY.md](SECURITY.md) for full details.
 ---
 
 ## Contributing
+
+⭐ If Depwire saves you from a broken build, [star the repo](https://github.com/depwire/depwire) — it helps this project grow.
 
 1. Fork the repository
 2. Create a feature branch
