@@ -103,7 +103,7 @@ This isn't a model problem. It's a context problem. The AI is flying blind.
 
 ![Depwire infrastructure layer](https://raw.githubusercontent.com/depwire/depwire/main/website/assets/depwire_infrastructure_layer.svg)
 
-![Powered by DAT — open standard for AI agent action audit](https://raw.githubusercontent.com/depwire/depwire/main/website/assets/depwire_dat_governance_band.svg)
+![DAT — draft specification for signing AI agent actions](https://raw.githubusercontent.com/depwire/depwire/main/website/assets/depwire_dat_governance_band.svg)
 
 Depwire is the context and safety layer for AI-generated code.
 
