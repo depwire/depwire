@@ -95,7 +95,7 @@ export function calculateHealthScore(graph: DirectedGraph, projectRoot: string, 
     
     const ext = attrs.filePath.toLowerCase();
     let lang: string;
-    if (ext.endsWith('.ts') || ext.endsWith('.tsx')) {
+    if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) {
       lang = 'TypeScript';
     } else if (ext.endsWith('.js') || ext.endsWith('.jsx') || ext.endsWith('.mjs') || ext.endsWith('.cjs')) {
       lang = 'JavaScript';

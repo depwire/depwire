@@ -11,7 +11,7 @@ import type { ParsedFile } from '../parser/types.js';
 import type { ParseProjectResult } from '../parser/index.js';
 import { initParser } from '../parser/wasm-init.js';
 import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, posix, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { compareCanonical } from '../graph/order.js';
 
@@ -170,6 +170,33 @@ function validateInput(args: VerifyChangeInput, root: string): { paths: string[]
   if (paths.some(p => !p || p.includes('\0') || !isWithinRoot(resolve(root, p), resolve(root)))) throw new Error('Change path must be inside the project');
   return { paths, content: hasFile ? args.new_content : undefined };
 }
+const CODE_FILE = /\.(?:tsx?|jsx?|[cm][jt]s)$/;
+/**
+ * Contract addendum 9: deleting a JavaScript or TypeScript file is not proven safe
+ * while a file that stays has an import that could load it but was not followed.
+ */
+function possibleLoads(file: string, parsed: ParsedFile[], root: string): string[] {
+  if (!CODE_FILE.test(file)) return [];
+  const withoutExtension = (path: string) => path.replace(CODE_FILE, '');
+  const names = new Set([withoutExtension(file), withoutExtension(file).replace(/(?:^|\/)index$/, '')]);
+  const computed = new Set<string>(); const unresolved = new Set<string>();
+  for (const record of parsed) {
+    const from = canonicalPath(record.filePath, root);
+    if (from === file || !CODE_FILE.test(from)) continue;
+    for (const { specifier, reason } of record.unresolvedImports ?? []) {
+      if (reason === 'computed-specifier') computed.add(from);
+      else if (specifier.startsWith('.') && names.has(withoutExtension(posix.join(posix.dirname(from), specifier)).replace(/^\.?\/?$|\/$/, ''))) unresolved.add(from);
+    }
+  }
+  const list = (files: Set<string>) => {
+    const sorted = [...files].sort(compareCanonical);
+    return sorted.slice(0, 5).join(', ') + (sorted.length > 5 ? ` and ${sorted.length - 5} more` : '');
+  };
+  return [
+    ...(computed.size ? [`Cannot prove that nothing loads ${file}: import path built at run time in ${list(computed)}`] : []),
+    ...(unresolved.size ? [`Cannot prove that nothing loads ${file}: an import that could name it could not be resolved in ${list(unresolved)}`] : []),
+  ];
+}
 const nodesInFile = (g: DirectedGraph, path: string, root: string) => g.filterNodes((_id, a) => canonicalPath(a.filePath, root) === path);
 function assertTopology(result: ReturnType<typeof analyzeCyclicGroups>): void {
   if (result.status === 'unavailable') throw new Error(result.reason);
@@ -303,6 +330,11 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
     stage = 'structural verdict';
     result.risk_level = structuralVerdict(result.broken_imports, result.cyclicGroupChanges);
     if (result.risk_level === 'low' && (result.coverage_gaps?.length || skipped.length || uncheckedAffected.length)) result.risk_level = 'medium';
+    if (deletion) {
+      const possible = possibleLoads(paths[0], census.parsed, projectRoot);
+      result.warnings.push(...possible);
+      if (possible.length && result.risk_level === 'low') result.risk_level = 'medium';
+    }
     result.safe = result.risk_level === 'low'; result.error_reason = null;
     if (result.cyclicGroupChanges.status === 'not_comparable') result.warnings.push(result.cyclicGroupChanges.reason);
   } catch (error) {

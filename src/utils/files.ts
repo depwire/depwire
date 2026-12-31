@@ -12,7 +12,7 @@ export function isSkippedEntry(entry: string): boolean {
 
 /** Whether a file name belongs to a supported source or build file. */
 export function isSourceFile(entry: string): boolean {
-  const isTypeScript = (entry.endsWith('.ts') || entry.endsWith('.tsx')) && !entry.endsWith('.d.ts');
+  const isTypeScript = /\.(?:tsx?|[cm]ts)$/.test(entry) && !/\.d\.[cm]?ts$/.test(entry);
   const isJavaScript = entry.endsWith('.js') || entry.endsWith('.jsx') || entry.endsWith('.mjs') || entry.endsWith('.cjs');
   const isPython = entry.endsWith('.py');
   const isGo = entry.endsWith('.go') && !entry.endsWith('_test.go');

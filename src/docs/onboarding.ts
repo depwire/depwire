@@ -66,7 +66,7 @@ function getLanguageStats(graph: DirectedGraph): { [key: string]: number } {
       
       const ext = attrs.filePath.toLowerCase();
       let lang: string;
-      if (ext.endsWith('.ts') || ext.endsWith('.tsx')) {
+      if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) {
         lang = 'TypeScript';
       } else if (ext.endsWith('.py')) {
         lang = 'Python';

@@ -30,7 +30,7 @@ export function generateAgentsMd(
     .map(([ext]) => ext);
 
   const languageMap: Record<string, string> = {
-    ts: 'TypeScript', tsx: 'TypeScript (React)', js: 'JavaScript',
+    ts: 'TypeScript', mts: 'TypeScript', cts: 'TypeScript', tsx: 'TypeScript (React)', js: 'JavaScript',
     jsx: 'JavaScript (React)', py: 'Python', go: 'Go', rs: 'Rust',
     java: 'Java', kt: 'Kotlin', rb: 'Ruby', cs: 'C#', cpp: 'C++',
     c: 'C', swift: 'Swift', dart: 'Dart', php: 'PHP', scala: 'Scala',

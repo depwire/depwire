@@ -7,7 +7,7 @@ import type { CrossLanguageEdge } from '../types.js';
 const SCRIPT_EXTENSIONS = ['.py', '.js', '.ts', '.go', '.rs'];
 
 function getLanguage(filePath: string): string {
-  if (filePath.endsWith('.ts') || filePath.endsWith('.tsx')) return 'typescript';
+  if (filePath.endsWith('.ts') || filePath.endsWith('.tsx') || filePath.endsWith('.mts') || filePath.endsWith('.cts')) return 'typescript';
   if (filePath.endsWith('.js') || filePath.endsWith('.jsx') || filePath.endsWith('.mjs') || filePath.endsWith('.cjs')) return 'javascript';
   if (filePath.endsWith('.py')) return 'python';
   if (filePath.endsWith('.go')) return 'go';

@@ -232,7 +232,7 @@ export async function connectToRepo(
         error: "No source files found",
         message: failedFiles > 0
           ? `No files parsed in ${projectRoot}. ${failedFiles} files failed.`
-          : `No supported source files (.ts, .tsx, .js, .jsx, .py, .go) found in ${projectRoot}`,
+          : `No supported source files (.ts, .tsx, .mts, .cts, .js, .jsx, .py, .go) found in ${projectRoot}`,
         ...(failedFiles > 0 ? { failedFiles, errorFiles: parsedFiles.errorFiles } : {}),
       };
     }
@@ -265,7 +265,7 @@ export async function connectToRepo(
     parsedFiles.forEach(file => {
       const ext = file.filePath.toLowerCase();
       let lang: string;
-      if (ext.endsWith('.ts') || ext.endsWith('.tsx')) {
+      if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) {
         lang = 'typescript';
       } else if (ext.endsWith('.py')) {
         lang = 'python';

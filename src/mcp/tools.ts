@@ -1265,7 +1265,7 @@ function handleGetArchitectureSummary(graph: DirectedGraph, projectRoot?: string
     // Count language
     const ext = f.filePath.toLowerCase();
     let lang: string;
-    if (ext.endsWith('.ts') || ext.endsWith('.tsx')) {
+    if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) {
       lang = 'typescript';
     } else if (ext.endsWith('.py')) {
       lang = 'python';
