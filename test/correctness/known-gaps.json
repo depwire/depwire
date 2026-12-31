@@ -1,0 +1,98 @@
+{
+  "c": {
+    "missingLinks": ["main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["passed", "stored"],
+    "repeatedSymbols": ["table"]
+  },
+  "cpp": {
+    "missingLinks": ["go -> run", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["passed", "stored"],
+    "repeatedSymbols": []
+  },
+  "csharp": {
+    "missingLinks": ["go -> run", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["main", "passed", "stored"],
+    "repeatedSymbols": []
+  },
+  "dart": {
+    "missingLinks": ["go -> run", "main -> apply", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["passed", "stored"],
+    "repeatedSymbols": []
+  },
+  "go": {
+    "missingLinks": ["go -> run", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["passed", "stored"],
+    "repeatedSymbols": []
+  },
+  "java": {
+    "missingLinks": ["go -> run", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["engine", "passed", "run", "stored"],
+    "repeatedSymbols": []
+  },
+  "javascript": {
+    "missingLinks": ["go -> run", "main -> bound", "main -> go", "main -> imported", "main -> original", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["bound", "go", "passed", "run", "stored"],
+    "repeatedSymbols": []
+  },
+  "kotlin": {
+    "missingLinks": ["go -> run", "main -> apply", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["apply", "engine", "passed", "stored"],
+    "repeatedSymbols": ["app", "engine", "go", "run", "table"]
+  },
+  "mojo": {
+    "missingLinks": ["go -> run", "main -> apply", "main -> direct", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": [],
+    "repeatedSymbols": []
+  },
+  "php": {
+    "missingLinks": ["go -> run", "main -> go", "main -> passed"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["engine"],
+    "repeatedSymbols": []
+  },
+  "python": {
+    "missingLinks": ["go -> run", "main -> go", "main -> imported", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["__init__", "go", "run"],
+    "repeatedSymbols": []
+  },
+  "r": {
+    "missingLinks": ["main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": [],
+    "repeatedSymbols": []
+  },
+  "ruby": {
+    "missingLinks": ["go -> run", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["@engine"],
+    "repeatedSymbols": []
+  },
+  "rust": {
+    "missingLinks": ["main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["app", "engine", "passed", "stored", "table"],
+    "repeatedSymbols": []
+  },
+  "swift": {
+    "missingLinks": ["go -> run", "main -> go", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["engine", "main", "passed", "stored"],
+    "repeatedSymbols": []
+  },
+  "typescript": {
+    "missingLinks": ["go -> run", "main -> bound", "main -> go", "main -> imported", "main -> passed", "main -> stored"],
+    "wrongLinks": [],
+    "wrongHighDeadCode": ["bound", "engine", "go", "passed", "run", "stored"],
+    "repeatedSymbols": []
+  }
+}

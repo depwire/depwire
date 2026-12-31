@@ -1,0 +1,42 @@
+{
+  "depwire": {
+    "commit": "3d54e6216cb46ceeb34fe759ce3b762a4401b169",
+    "highDeadCode": {
+      "checked": 25,
+      "reallyUsed": 21,
+      "notChecked": 0
+    },
+    "functionLinks": {
+      "real": 2111,
+      "found": 2032
+    },
+    "fileLevelLinks": {
+      "real": 286,
+      "found": 240
+    },
+    "reportedLinks": {
+      "checked": 2429,
+      "wrong": 0
+    }
+  },
+  "express": {
+    "commit": "7ef98448f8b38099ab1ded55e458538ad47a51e7",
+    "highDeadCode": {
+      "checked": 17,
+      "reallyUsed": 17,
+      "notChecked": 0
+    },
+    "functionLinks": {
+      "real": 12,
+      "found": 3
+    },
+    "fileLevelLinks": {
+      "real": 22,
+      "found": 7
+    },
+    "reportedLinks": {
+      "checked": 3,
+      "wrong": 0
+    }
+  }
+}

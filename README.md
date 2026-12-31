@@ -233,7 +233,7 @@ Available as MCP tool `security_scan` and via `depwire-cli/sdk`.
 
 ## Pre-action verification
 
-CLI — Analyze a proposed change with depwire verify-change or the CLI MCP tool verify_change. Supplied replacement content is parsed to compare exported symbols with the loaded graph. Export-only comparisons and unified diffs do not provide a fully resolved after-graph: cyclicGroupChanges.status is not_comparable, and the result does not certify safety. Deleting a JavaScript or TypeScript file is not reported as safe while another file has an import that could load it but cannot be followed, such as `import(name)`. Reports include potential broken imports, affected files, health movement, and security findings from files on disk. No build or tests are run.
+CLI — Analyze a proposed change with depwire verify-change or the CLI MCP tool verify_change. Supplied replacement content is parsed to compare exported symbols with the loaded graph. Export-only comparisons and unified diffs do not provide a fully resolved after-graph: cyclicGroupChanges.status is not_comparable, and the result does not certify safety. Deleting a JavaScript or TypeScript file is not reported as safe while another file builds an import path at run time, such as `import(name)`, or has a relative import that could mean the deleted file but does not resolve. Some loads are still missed, such as aliases that only a bundler knows and imports in Vue, Svelte or HTML files. Reports include potential broken imports, affected files, health movement, and security findings from files on disk. No build or tests are run.
 
 ```bash
 depwire verify-change --file src/auth.ts --content-from new-auth.ts

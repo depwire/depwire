@@ -55,6 +55,26 @@ jobs:
       - name: Test release notification workflow offline
         run: python3 test/release-notify-offline.py
 
+  correctness:
+    name: Correct answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Compare with the TypeScript compiler on fixed repositories
+        run: node scripts/check-correctness.mjs --details correctness
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: correctness
+          path: correctness
+          retention-days: 7
+
   determinism:
     name: Output on ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
