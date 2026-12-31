@@ -113,7 +113,7 @@
     "tree-sitter-ruby": "^0.23.1",
     "tsup": "8.5.1",
     "typescript": "5.9.3",
-    "vitest": "4.1.11"
+    "vitest": "4.1.12"
   },
   "mcpName": "io.github.atef-ataya/depwire"
 }
