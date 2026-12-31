@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- Updated `minimatch` from 11.0.21 to 11.0.31, which fixes two denial-of-service
+  problems (GHSA-p9q2-3w37-w9wr and GHSA-69rp-mmxg-f33g). Depwire uses it only
+  for `--exclude` patterns.
+
 ## [1.29.4] - 2026-12-22
 
 ### Fixed
