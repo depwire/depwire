@@ -750,7 +750,7 @@ function processJSXElement(node: Parser.SyntaxNode, context: Context): void {
 // Helper functions
 
 function isCodeTarget(path: string): boolean {
-  return /\.(?:js|jsx|mjs|cjs|ts|tsx)$/.test(path);
+  return /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/.test(path);
 }
 
 function recordModuleLoad(specifier: string, line: number, context: Context, sideEffectImport = false): void {

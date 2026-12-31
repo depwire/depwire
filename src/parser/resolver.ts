@@ -193,7 +193,10 @@ function tryResolve(basePath: string, projectRoot: string): string | null {
   } else if (basePath.endsWith('.jsx')) {
     candidates.push(basePath.replace(/\.jsx$/, '.tsx'));
     candidates.push(basePath); // literal .jsx file
-  } else if (basePath.endsWith('.ts') || basePath.endsWith('.tsx')) {
+  } else if (/\.[cm]js$/.test(basePath)) {
+    candidates.push(basePath.replace(/js$/, 'ts')); // .mjs is written as .mts, .cjs as .cts
+    candidates.push(basePath);
+  } else if (/\.(?:tsx?|[cm]ts)$/.test(basePath)) {
     // Already has TS extension
     candidates.push(basePath);
   } else {
@@ -272,23 +275,21 @@ function resolveWorkspacePackageImport(
     ? parts.slice(2).join('/')
     : parts.slice(1).join('/');
 
+  const withExtensions = (path: string) => ['.ts', '.tsx', '.mts', '.cts'].map(extension => path + extension);
   const candidates = subpath
     ? [
-        join(pkgDir, 'src', subpath, 'index.ts'),
-        join(pkgDir, 'src', subpath, 'index.tsx'),
-        join(pkgDir, 'src', subpath + '.ts'),
-        join(pkgDir, 'src', subpath + '.tsx'),
+        ...withExtensions(join(pkgDir, 'src', subpath, 'index')),
+        ...withExtensions(join(pkgDir, 'src', subpath)),
         ...(allowPackageRootSource ? [
-          join(pkgDir, subpath, 'index.ts'),
-          join(pkgDir, subpath, 'index.tsx'),
-          join(pkgDir, subpath + '.ts'),
-          join(pkgDir, subpath + '.tsx'),
+          ...withExtensions(join(pkgDir, subpath, 'index')),
+          ...withExtensions(join(pkgDir, subpath)),
         ] : []),
       ]
     : [
-        join(pkgDir, 'src', 'index.ts'),
-        join(pkgDir, 'src', 'index.tsx'),
+        ...withExtensions(join(pkgDir, 'src', 'index')),
         join(pkgDir, 'index.ts'),
+        join(pkgDir, 'index.mts'),
+        join(pkgDir, 'index.cts'),
       ];
 
   for (const candidate of candidates) {

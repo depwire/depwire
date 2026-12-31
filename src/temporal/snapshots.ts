@@ -142,7 +142,7 @@ export function createSnapshot(
   for (const file of graph.files) {
     const ext = file.split('.').pop() || 'unknown';
     const lang =
-      ext === 'ts' || ext === 'tsx'
+      ext === 'ts' || ext === 'tsx' || ext === 'mts' || ext === 'cts'
         ? 'typescript'
         : ext === 'js' || ext === 'jsx' || ext === 'mjs' || ext === 'cjs'
           ? 'javascript'

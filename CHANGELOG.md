@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.29.5] - 2026-12-31
+
+### Fixed
+- **`verify_change` no longer calls it safe to delete a TypeScript file that is
+  still loaded.** Files loaded with `import('./x')`, or with `require('./x')`
+  inside an expression, were not linked, so deleting them answered
+  `safe: true`. These loads, and types written as `import('./x').T`, are now
+  followed in TypeScript as they already were in JavaScript.
+- **`.mts` and `.cts` files are now read.** They were left out without a word, so
+  a file used only from them also looked safe to delete. An import of `./x.mjs`
+  finds `x.mts`, and `./x.cjs` finds `x.cts`.
+- **`safe: true` is withheld when Depwire cannot know.** If another file has an
+  import path built at run time, such as `import(name)`, deleting a JavaScript or
+  TypeScript file is now `medium`, and a warning names the files with those
+  imports. The same applies when a relative import that could mean the deleted
+  file cannot be resolved, for example a JavaScript file that imports a
+  TypeScript one.
+
+### Changed
+- Projects with dynamic imports or `.mts` and `.cts` files show more files,
+  symbols and links than before, so health and dead code results can change.
+- RESOLUTION_VERSION 14 → 15: saved parse caches are rebuilt once.
+  `formatVersion` stays 2.
+
 ## [1.29.4] - 2026-12-22
 
 ### Fixed

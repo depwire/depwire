@@ -458,7 +458,7 @@ function handleGetArchitectureSummary(graph: DepwireGraph, projectRoot?: string)
 
     const path = file.filePath.toLowerCase();
     let language: string;
-    if (path.endsWith('.ts') || path.endsWith('.tsx')) {
+    if (path.endsWith('.ts') || path.endsWith('.tsx') || path.endsWith('.mts') || path.endsWith('.cts')) {
       language = 'typescript';
     } else if (path.endsWith('.py')) {
       language = 'python';

@@ -406,7 +406,8 @@ function isRealPackageEntryPoint(filePath: string, packageEntryPoints: Set<strin
     const normalizedEntry = path.normalize(entryPoint);
     if (normalizedPath === normalizedEntry || 
         normalizedPath === normalizedEntry.replace(/\.(js|ts)$/, ".ts") ||
-        normalizedPath === normalizedEntry.replace(/\.(js|ts)$/, ".js")) {
+        normalizedPath === normalizedEntry.replace(/\.(js|ts)$/, ".js") ||
+        normalizedPath === normalizedEntry.replace(/\.([cm])js$/, ".$1ts")) {
       return true;
     }
   }
@@ -447,7 +448,7 @@ function isConfigFile(filePath: string): boolean {
 }
 
 function isTypeDeclarationFile(filePath: string): boolean {
-  return filePath.endsWith(".d.ts");
+  return /\.d\.[cm]?ts$/.test(filePath);
 }
 
 /**

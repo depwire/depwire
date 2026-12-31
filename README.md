@@ -233,7 +233,7 @@ Available as MCP tool `security_scan` and via `depwire-cli/sdk`.
 
 ## Pre-action verification
 
-CLI — Analyze a proposed change with depwire verify-change or the CLI MCP tool verify_change. Supplied replacement content is parsed to compare exported symbols with the loaded graph. Export-only comparisons and unified diffs do not provide a fully resolved after-graph: cyclicGroupChanges.status is not_comparable, and the result does not certify safety. Reports include potential broken imports, affected files, health movement, and security findings from files on disk. No build or tests are run.
+CLI — Analyze a proposed change with depwire verify-change or the CLI MCP tool verify_change. Supplied replacement content is parsed to compare exported symbols with the loaded graph. Export-only comparisons and unified diffs do not provide a fully resolved after-graph: cyclicGroupChanges.status is not_comparable, and the result does not certify safety. Deleting a JavaScript or TypeScript file is not reported as safe while another file has an import that could load it but cannot be followed, such as `import(name)`. Reports include potential broken imports, affected files, health movement, and security findings from files on disk. No build or tests are run.
 
 ```bash
 depwire verify-change --file src/auth.ts --content-from new-auth.ts
@@ -632,7 +632,7 @@ This repository ships a `.pre-commit-hooks.yaml`, so Depwire can be used as a re
 ```yaml
 repos:
   - repo: https://github.com/depwire/depwire
-    rev: v1.29.4
+    rev: v1.29.5
     hooks:
       - id: depwire
         args: ["parse", ".", "--stats"]

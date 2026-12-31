@@ -30,7 +30,7 @@ export function validateParsedEdgeTargets(files: ParsedFile[]): { dropped: numbe
   let dropped = 0;
   let retargeted = 0;
   for (const file of files) {
-    const isTypeScript = /\.tsx?$/.test(file.filePath);
+    const isTypeScript = /\.(?:tsx?|[cm]ts)$/.test(file.filePath);
     const isJavaScript = /\.[cm]?jsx?$/.test(file.filePath);
     const isPython = file.filePath.endsWith('.py');
     if (!isTypeScript && !isJavaScript && !isPython) continue;

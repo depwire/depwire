@@ -65,7 +65,7 @@ function getLanguageStats(graph: DirectedGraph): { [key: string]: number } {
       
       const ext = attrs.filePath.toLowerCase();
       let lang: string;
-      if (ext.endsWith('.ts') || ext.endsWith('.tsx')) {
+      if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) {
         lang = 'TypeScript';
       } else if (ext.endsWith('.py')) {
         lang = 'Python';
@@ -184,7 +184,7 @@ function getFileInfo(graph: DirectedGraph): FileInfo[] {
 
 function getLanguageFromPath(filePath: string): string {
   const ext = filePath.toLowerCase();
-  if (ext.endsWith('.ts') || ext.endsWith('.tsx')) return 'TypeScript';
+  if (ext.endsWith('.ts') || ext.endsWith('.tsx') || ext.endsWith('.mts') || ext.endsWith('.cts')) return 'TypeScript';
   if (ext.endsWith('.js') || ext.endsWith('.jsx') || ext.endsWith('.mjs') || ext.endsWith('.cjs')) return 'JavaScript';
   if (ext.endsWith('.py')) return 'Python';
   if (ext.endsWith('.go')) return 'Go';

@@ -76,6 +76,7 @@ export function parseTypeScriptFile(
   };
   
   walkNode(tree.rootNode, context);
+  recordModuleLoads(tree.rootNode, context);
   const syntaxRecoveries = recoverLineBreakTypeReExports(tree.rootNode, parser, context);
   for (const target of context.exportTargets) {
     const symbol = context.symbols.find(s => s.id === `${context.filePath}::${target.name}`);
@@ -1171,7 +1172,7 @@ function processImportStatement(node: Parser.SyntaxNode, context: Context): void
     if (!resolvedPath) {
       context.unresolvedImports.push({ fromFile: context.filePath, specifier: importPath,
         reason: classifyUnresolvedImport(importPath, context.filePath, context.projectRoot) });
-    } else if (!/\.(?:[cm]?js|jsx|ts|tsx)$/.test(resolvedPath)) {
+    } else if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(resolvedPath)) {
       context.nonCodeDependencies.push({ fromFile: context.filePath, specifier: importPath,
         resolvedPath, line, kind: resolvedPath.endsWith('.json') ? 'json'
           : resolvedPath.endsWith('.node') ? 'native' : 'asset' });
@@ -1414,7 +1415,7 @@ function processExportStatement(node: Parser.SyntaxNode, context: Context): void
       classification, reason: classification === 'runtime' ? 'definite-load'
         : classification === 'type-only' ? 'erased'
         : classification === 'emit-dependent' ? (inlineTypeOnly ? 'emit-configuration-dependent' : 'value-unproven') : 'target-unresolved' });
-    if (resolvedPath && classification === 'runtime' && /\.(?:[cm]?js|jsx|ts|tsx)$/.test(resolvedPath)) {
+    if (resolvedPath && classification === 'runtime' && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(resolvedPath)) {
       context.edges.push({ source: `${context.filePath}::__file__`, target: `${resolvedPath}::__file__`,
         kind: 'imports', filePath: context.filePath, line: node.startPosition.row + 1,
         importSpecifier: importPath });
@@ -1514,10 +1515,62 @@ function hasDirectToken(node: Parser.SyntaxNode, type: string): boolean {
   return false;
 }
 
+/** Ancestors that hold only types, where `import('./x')` names a type and loads nothing. */
+const TYPE_ONLY_NODES = new Set(['type_annotation', 'type_alias_declaration', 'interface_declaration',
+  'type_arguments', 'type_parameters', 'type_query', 'implements_clause', 'extends_type_clause']);
+
+function isTypePosition(node: Parser.SyntaxNode): boolean {
+  let child = node;
+  for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
+    if (TYPE_ONLY_NODES.has(parent.type)) return true;
+    if ((parent.type === 'as_expression' || parent.type === 'satisfies_expression')
+      && parent.namedChildren[0]?.id !== child.id) return true;
+    if (parent.type === 'statement_block') return false;
+  }
+  return false;
+}
+
+function isModuleLoad(call: Parser.SyntaxNode): boolean {
+  const callee = call.childForFieldName('function');
+  return callee?.type === 'import' || (callee?.type === 'identifier' && callee.text === 'require');
+}
+
+/**
+ * Links files joined by `import('./x')`, `require('./x')` or the type `import('./x').T`.
+ * It looks at every call in the file, because the main walk skips some places,
+ * such as parameter and return types.
+ */
+function recordModuleLoads(root: Parser.SyntaxNode, context: Context): void {
+  for (const node of root.descendantsOfType('call_expression')) {
+    if (!node || !isModuleLoad(node)) continue;
+    const line = node.startPosition.row + 1;
+    const arg = node.childForFieldName('arguments')?.namedChildren.find(child => child?.type !== 'comment');
+    const isFixed = arg?.type === 'string'
+      || (arg?.type === 'template_string' && !findChildByType(arg, 'template_substitution'));
+    if (!arg || !isFixed) {
+      context.unresolvedImports.push({ fromFile: context.filePath, specifier: arg?.text ?? '<missing>', reason: 'computed-specifier' });
+      continue;
+    }
+    const specifier = arg.text.slice(1, -1);
+    const resolvedPath = resolveImportPath(specifier, context.filePath, context.projectRoot);
+    if (!resolvedPath) {
+      context.unresolvedImports.push({ fromFile: context.filePath, specifier,
+        reason: classifyUnresolvedImport(specifier, context.filePath, context.projectRoot) });
+    } else if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(resolvedPath)) {
+      context.nonCodeDependencies.push({ fromFile: context.filePath, specifier, resolvedPath, line,
+        kind: resolvedPath.endsWith('.json') ? 'json' : resolvedPath.endsWith('.node') ? 'native' : 'asset' });
+    } else {
+      context.edges.push({ source: `${context.filePath}::__file__`, target: `${resolvedPath}::__file__`,
+        ...(isTypePosition(node) ? { kind: 'references-type' as const, typeOnlyImport: true } : { kind: 'imports' as const }),
+        filePath: context.filePath, line, importSpecifier: specifier });
+    }
+  }
+}
 
 function processCallExpression(node: Parser.SyntaxNode, context: Context): void {
   const functionNode = node.childForFieldName('function');
   if (!functionNode) { recordUnresolvedCall(context, node.text, 'no-local-target'); return; }
+  if (functionNode.type === 'import') return; // recordModuleLoads covers it
 
   const currentSymbolId = getCallSource(node, context);
 
@@ -2087,6 +2140,6 @@ function resolveUnresolvedCallEdges(context: Context): void {
 // Export as LanguageParser interface
 export const typescriptParser: LanguageParser = {
   name: 'typescript',
-  extensions: ['.ts', '.tsx'],
+  extensions: ['.ts', '.tsx', '.mts', '.cts'],
   parseFile: parseTypeScriptFile
 };
