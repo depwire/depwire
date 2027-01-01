@@ -34,7 +34,14 @@ export function parseJavaScriptFile(
 ): ParsedFile {
   const parser = getParser('javascript');
   // Use explicit buffer size for large files (tree-sitter default is too small)
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const parse = (text: string) => parser.parse(text, null, { bufferSize: 1024 * 1024 })!;
+  let tree = parse(sourceCode);
+  // Vue, Preact and Solid write `<div class="x">`, and the grammar stops at a reserved word there.
+  // A name of the same length keeps every position.
+  if (tree.rootNode.hasError && /<[^<>]*\sclass(?=[\s=/>])/.test(sourceCode)) {
+    const readable = parse(sourceCode.replace(/(\s)class(?=\s*=\s*["'{])/g, '$1klass'));
+    if (!readable.rootNode.hasError) tree = readable;
+  }
   
   const context: Context = {
     filePath,

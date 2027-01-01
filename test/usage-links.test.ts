@@ -191,3 +191,55 @@ describe('code that leads back to itself', () => {
     expect(links).toContain('main.ts::near -> main.ts::Engine.run');
   }, 20_000);
 });
+
+describe('names and files that were lost', () => {
+  it('follows another name for module.exports from another file', async () => {
+    const { links } = await read({
+      'common.js': 'var Common = module.exports;\nCommon.warn = function (text) { return text; };\nCommon.both = function () { return Common.warn(1); };\nCommon.sink = {};\nCommon.sink.mode = function () { return 1; };',
+      'main.js': "var Common = require('./common');\nfunction go() { Common.warn(2); }\nfunction stop() { Common.sink.mode(); }\nmodule.exports = { go, stop };",
+    });
+    expect(links).toContain('common.js::both -> common.js::warn');
+    expect(links).toContain('main.js::go -> common.js::warn');
+    expect(links.some(link => /^main\.js::stop -> common\.js::.*mode$/.test(link))).toBe(true);
+  });
+
+  it('has one symbol for a variable and a member set to the same function', async () => {
+    const { parsed } = await read({ 'main.js': "var exports = module.exports = function () { return new Charm(); };\nvar Charm = exports.Charm = function Charm() { return this; };" });
+    expect(parsed[0].symbols.filter(symbol => symbol.name === 'Charm').map(symbol => symbol.id)).toEqual(['main.js::Charm']);
+  });
+
+  it('reads `class` on an element, in the places where the file has it', async () => {
+    const { graph, links } = await read({ 'main.jsx': 'function used() { return 1; }\nfunction click() { return 1; }\nexport function App() {\n  return <div class="x" onClick={click}>{used()}<b class={click} /></div>;\n}\nclass After { run() { return 1; } }\nexport const after = new After();' });
+    expect(links).toContain('main.jsx::App -> main.jsx::used');
+    expect(links).toContain('main.jsx::App -> main.jsx::click');
+    expect(graph.getNodeAttributes('main.jsx::After.run').startLine).toBe(6);
+  });
+
+  it('reads very long unions and sums', async () => {
+    const texts = Array.from({ length: 2000 }, (_, i) => `'a${i}'`);
+    const { links } = await read({
+      'union.ts': `export type Name = ${texts.join(' | ')};\nfunction f() { return 1; }\nexport function g() { f(); }`,
+      'sum.js': `function f() { return 1; }\nexport const text = ${texts.join(' + ')} + f();`,
+    });
+    expect(links).toContain('union.ts::g -> union.ts::f');
+    expect(links).toContain('sum.js::text -> sum.js::f');
+  });
+
+  it('follows what the callback of map and then gives', async () => {
+    const { links } = await read({ 'main.ts': `${ENGINE}export function all(names: string[]) { names.map(() => new Engine()).forEach(item => item.run()); }\nexport function later(work: Promise<number>) { work.then(() => new Engine()).then(item => item.stop()); }` });
+    expect(links).toContain('main.ts::all -> main.ts::Engine.run');
+    expect(links).toContain('main.ts::later -> main.ts::Engine.stop');
+  });
+
+  it('takes a member set on an unknown value for a possible use', async () => {
+    const { graph } = await read({ 'main.ts': 'class Item { ready = false; done = false; }\nexport const item = new Item();\nexport function go(thing: any, list: Map<string, number>) { thing.ready = true; (list as any).size; }' });
+    expect(graph.getNodeAttributes('main.ts::Item.ready').metadata?.possibleUses).toBe(1);
+    expect(graph.getNodeAttributes('main.ts::Item.done').metadata?.possibleUses).toBeUndefined();
+  });
+
+  it('takes setting a function on a name with a written type for a use, and a name between brackets too', async () => {
+    const { links } = await read({ 'main.ts': "class Cursor { static readonly CLOSE = 'close'; transform: (() => number) | null = null; }\nexport function go(cursor: Cursor) { cursor.transform = () => 1; }\nexport interface Events { [Cursor.CLOSE](): void }" });
+    expect(links).toContain('main.ts::go -> main.ts::Cursor.transform');
+    expect(links).toContain('main.ts::Events -> main.ts::Cursor.CLOSE');
+  });
+});

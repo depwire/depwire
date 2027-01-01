@@ -10,6 +10,8 @@ type FunctionState = { declaration: Declaration; thisOf?: number; /** `function 
 const UNKNOWN: Expr = ['unknown'];
 const BASIC: Expr = ['basic'];
 const BASIC_TYPE: Type = ['basic'];
+/** Methods of lists and promises that give what their callback returns. */
+const GIVES_RESULTS = new Set(['map', 'flatMap', 'then']);
 const PLAIN_TYPES = new Set(['string', 'number', 'boolean', 'void']);
 const UNKNOWN_TYPE: Type = ['unknown'];
 const FUNCTIONS = new Set(['function_declaration', 'generator_function_declaration', 'function_expression', 'function',
@@ -574,7 +576,7 @@ class Collector {
       if (value[2] === 'bind') return value[1];
       if (value[2] === 'call' || value[2] === 'apply') return ['call', value[1]];
     }
-    return ['call', value];
+    return value[0] === 'member' && GIVES_RESULTS.has(value[2]) && values[0] ? ['call', value, values[0]] : ['call', value];
   }
 
   private isExternal(expr: Expr): boolean {
@@ -583,11 +585,24 @@ class Collector {
   }
 
   private visitBinary(node: SyntaxNode, expected?: Type): Expr {
-    const operator = node.childForFieldName('operator')?.type;
-    const left = node.childForFieldName('left');
-    const right = node.childForFieldName('right');
-    const values = [left, right].map(child => child ? this.visit(child, expected) : UNKNOWN);
-    return operator === '||' || operator === '??' ? ['any', values] : operator === '&&' ? values[1] : BASIC;
+    // A long `a + b + c` is nested on the left, so it is walked in a loop and not by recursion.
+    const steps: SyntaxNode[] = [];
+    let first: SyntaxNode | null = node;
+    for (; first?.type === 'binary_expression'; first = first.childForFieldName('left')) steps.push(first);
+    let result = first ? this.visit(first, expected) : UNKNOWN;
+    let choices: Expr[] | undefined;
+    for (const step of steps.reverse()) {
+      const operator = step.childForFieldName('operator')?.type;
+      const right = step.childForFieldName('right');
+      const value = right ? this.visit(right, expected) : UNKNOWN;
+      if (operator === '||' || operator === '??') {
+        if (choices) choices.push(value); else result = ['any', choices = [result, value]];
+        continue;
+      }
+      choices = undefined;
+      result = operator === '&&' ? value : BASIC;
+    }
+    return result;
   }
 
   private visitForIn(node: SyntaxNode): Expr {
@@ -911,7 +926,7 @@ class Collector {
     if (existing !== undefined) return existing;
     const value = this.bindings[binding].value;
     if (value?.[0] === 'declaration') return value[1];
-    const index = this.declare({ kind: 'object', members: noMembers() });
+    const index = this.declare({ kind: 'object', members: noMembers(), partial: true });
     this.expandos.set(binding, index);
     this.bindings[binding].value = value ? ['any', [value, ['declaration', index]]] : ['declaration', index];
     return index;
@@ -925,11 +940,26 @@ class Collector {
       return value?.[0] === 'declaration' && this.declarations[value[1]].kind === 'object' ? value[1] : undefined;
     }
     const object = node.type === 'member_expression' ? node.childForFieldName('object') : null;
+    if (object && this.isExports(object)) {
+      const own = node.childForFieldName('property')?.text ?? '';
+      const exported = Object.hasOwn(this.usage.exports, own) ? this.usage.exports[own] : undefined;
+      return exported?.[0] === 'declaration' && this.declarations[exported[1]].kind === 'object' ? exported[1] : undefined;
+    }
     const parent = object ? this.objectOf(object) : undefined;
     const members = parent === undefined ? {} : this.declarations[parent].members;
     const name = node.childForFieldName('property')?.text ?? '';
     const value = Object.hasOwn(members, name) ? members[name].value : undefined;
     return value?.[0] === 'declaration' && this.declarations[value[1]].kind === 'object' ? value[1] : undefined;
+  }
+
+  /** `exports`, `module.exports`, or another name for it: `var Common = module.exports`. */
+  private isExports(node: SyntaxNode): boolean {
+    if (node.type === 'member_expression') return node.text === 'module.exports' && this.find('module') === undefined;
+    if (node.type !== 'identifier') return false;
+    const binding = this.find(node.text);
+    if (binding === undefined) return node.text === 'exports';
+    const { value } = this.bindings[binding];
+    return value?.[0] === 'module' && value[1] === this.filePath;
   }
 
   private visitAssignment(node: SyntaxNode): Expr {
@@ -951,7 +981,7 @@ class Collector {
         this.usage.exported = this.usage.exported ? ['any', [this.usage.exported, value]] : value;
         return value;
       }
-      if ((object.text === 'exports' && this.find('exports') === undefined) || (object.text === 'module.exports' && this.find('module') === undefined)) {
+      if (this.isExports(object)) {
         this.isModule = true;
         let symbol = isFunction ? this.symbolAt(name, right, ['function']) ?? this.symbolAt(name, node, ['function', 'variable', 'constant']) : undefined;
         if (isFunction) symbol ??= this.newSymbol(`${this.filePath}::${name}`, name, node);
@@ -979,10 +1009,14 @@ class Collector {
       // Setting a function declares it; setting anything else touches what was declared.
       // `this.x = 1` declares x in a JavaScript class, unless the class has a setter for it.
       const isField = this.isJavaScript && object.type === 'this' && target?.kind !== 'object' && !table?.[name]?.getter;
-      if (!isFunction && !isField) this.use(left, 'references', ['member', objectValue, name]);
+      // A name with a written type has its members from that type.
+      const isTyped = object.type === 'identifier' && !!this.bindings[this.find(object.text) ?? -1]?.type;
+      if ((!isFunction || isTyped) && !isField) this.use(left, 'references', ['member', objectValue, name]);
       let symbol: string | undefined;
       if (isFunction) {
-        symbol = table?.[name]?.symbol;
+        // `var Charm = exports.Charm = function () {}` is one function, and the variable has its symbol.
+        const declarator = node.parent?.type === 'variable_declarator' ? node.parent : undefined;
+        symbol = table?.[name]?.symbol ?? (declarator && this.symbolAt(declarator.childForFieldName('name')?.text ?? '', declarator, ['variable', 'constant', 'function']));
         if (!symbol) {
           const base = object.type === 'this' ? target?.symbol ?? `${this.owner}.this`
             : this.child(object.text.replace(/\.prototype$/, '').replace(/[^\p{L}\p{N}_$.]+/gu, '_'));
@@ -1112,7 +1146,10 @@ class Collector {
   private shapeMembers(body: SyntaxNode, declaration: Declaration): void {
     for (const member of body.namedChildren) {
       if (!member) continue;
-      const name = member.childForFieldName('name')?.text.replace(/^['"]|['"]$/g, '');
+      const key = member.childForFieldName('name');
+      // `[Symbols.close](): void` uses what stands between the brackets.
+      if (key?.type === 'computed_property_name') this.visit(key);
+      const name = key?.text.replace(/^['"]|['"]$/g, '');
       const type = member.childForFieldName('type');
       if (member.type === 'property_signature' && name) {
         declaration.members[name] = type ? { type: this.visitType(type) } : {};
@@ -1259,7 +1296,17 @@ class Collector {
       case 'array_type': return ['array', node.namedChild(0) ? this.visitType(node.namedChild(0)!) : UNKNOWN_TYPE];
       case 'tuple_type': return ['array', ['union', node.namedChildren.map(child => child ? this.visitType(child) : UNKNOWN_TYPE)]];
       case 'union_type':
-      case 'intersection_type': return ['union', node.namedChildren.map(child => child ? this.visitType(child) : UNKNOWN_TYPE)];
+      case 'intersection_type': {
+        // `A | B | C` is nested on the left too.
+        const parts: SyntaxNode[] = [];
+        for (let item: SyntaxNode | undefined = node; item;) {
+          const [left, ...rest]: Array<SyntaxNode | null> = item.namedChildren;
+          for (const child of rest.reverse()) if (child) parts.push(child);
+          item = left?.type === 'union_type' || left?.type === 'intersection_type' ? left : undefined;
+          if (!item && left) parts.push(left);
+        }
+        return ['union', parts.reverse().map(part => this.visitType(part))];
+      }
       case 'object_type': {
         const declaration: Declaration = { kind: 'interface', members: noMembers() };
         const index = this.declare(declaration);
