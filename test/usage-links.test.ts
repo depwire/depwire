@@ -221,6 +221,12 @@ describe('names and files that were lost', () => {
     expect(links).toContain('main.jsx::App -> main.jsx::used');
   });
 
+  it('links `super.run()` to the base and not to another subclass', async () => {
+    const { links } = await read({ 'main.ts': 'class Base { run() { return 1; } }\nexport class A extends Base { run() { return super.run(); } }\nexport class B extends Base { run() { return 2; } }' });
+    expect(links).toContain('main.ts::A.run -> main.ts::Base.run');
+    expect(links).not.toContain('main.ts::A.run -> main.ts::B.run');
+  });
+
   it('reads very long unions and sums', async () => {
     const texts = Array.from({ length: 2000 }, (_, i) => `'a${i}'`);
     const { links } = await read({

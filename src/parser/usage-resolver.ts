@@ -1,14 +1,16 @@
 import type { ParsedFile, SymbolEdge, SymbolNode } from './types.js';
+import { outsideType } from './python-usage.js';
 import type { Declaration, Expr, FileUsage, Member, Type } from './usage-model.js';
 
 /** A declaration in a file. */
 interface Place { file: string; declaration: Declaration }
 type Value =
-  | { kind: 'instance'; of: Place }
-  | { kind: 'static'; of: Place }        // the class, function, object or module itself
+  /** Exact: made or named right here in Python, so it is this class and none that extends it. */
+  | { kind: 'instance'; of: Place; exact?: boolean }
+  | { kind: 'static'; of: Place; exact?: boolean }        // the class, function, object or module itself
   | { kind: 'module'; file: string }
-  | { kind: 'list'; items: () => Value[] }
-  | { kind: 'map'; items: () => Value[] }
+  | { kind: 'list'; items: () => Value[]; at?: (index: number) => Value[] }
+  | { kind: 'map'; items: () => Value[]; keys?: () => Value[] }
   | { kind: 'promise'; items: () => Value[] }
   | { kind: 'signature'; file: string; returns: Type | null; parameters: Type[] }
   | { kind: 'basic' };                   // has no members from this project
@@ -47,6 +49,25 @@ const BUILT_IN = {
     match matchAll multiline normalize padEnd padStart repeat replace replaceAll search slice small source split startsWith
     sticky strike sub substr substring sup test toExponential toFixed toLocaleLowerCase toLocaleUpperCase toLowerCase
     toPrecision toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart unicode unicodeSets`),
+};
+/** The same for Python, where a class and a function are values with names of their own too. */
+const PYTHON_BUILT_IN = {
+  list: names(`
+    add append clear close copy count difference difference_update discard extend extendleft index insert intersection
+    intersection_update isdisjoint issubset issuperset maxlen pop popleft remove reverse rotate send sort
+    symmetric_difference symmetric_difference_update throw union update gi_frame gi_running aclose asend athrow`),
+  map: names(`
+    clear copy fromkeys get items keys move_to_end pop popitem setdefault update default_factory maps new_child parents`),
+  promise: names(`
+    add_done_callback cancel cancelled close done exception get_name result send set_exception set_result throw`),
+  signature: names(`
+    cache_clear cache_info cache_parameters`),
+  basic: names(`
+    as_integer_ratio bit_count bit_length capitalize casefold center conjugate count decode denominator encode endswith
+    expandtabs find format format_map from_bytes fromhex hex imag index is_integer isalnum isalpha isascii isdecimal isdigit
+    isidentifier islower isnumeric isprintable isspace istitle isupper join ljust lower lstrip maketrans numerator partition
+    real removeprefix removesuffix replace rfind rindex rjust rpartition rsplit rstrip split splitlines startswith strip
+    swapcase title to_bytes translate upper zfill append extend insert pop remove reverse clear copy`),
 };
 function names(text: string): Set<string> {
   return new Set([...text.trim().split(/\s+/), 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf']);
@@ -101,6 +122,10 @@ class Resolver {
       const exact = new Map<string, Set<string>>();
       const found: SymbolEdge[] = [];
       for (const [source, line, kind, expr] of usage.uses) {
+        if (expr[0] === 'symbol') {
+          this.addPossible(expr[1], source, line);
+          continue;
+        }
         if (expr[0] === 'global') {
           for (const symbol of scriptNames.get(expr[1]) ?? []) this.addPossible(symbol, source, line);
           continue;
@@ -116,7 +141,7 @@ class Resolver {
         }
         const targets = this.targets(file.filePath, expr);
         if (!targets) {
-          if (expr[0] === 'member') this.addPossible(expr[2], source, line);
+          if (expr[0] === 'member' || expr[0] === 'import') this.addPossible(this.inLanguage(usage, expr[2]), source, line);
           continue;
         }
         for (const target of targets) {
@@ -126,8 +151,9 @@ class Resolver {
           const sources = exact.get(key) ?? new Set<string>();
           sources.add(source);
           exact.set(key, sources);
-          if (source === target || !(this.symbols.has(source) || source.endsWith('::__file__'))) continue;
-          found.push({ source, target, kind, filePath: file.filePath, line });
+          if (source === target || kind === 'possible' || !(this.symbols.has(source) || source.endsWith('::__file__'))) continue;
+          found.push(kind === 'decorates' ? { source: target, target: source, kind, filePath: file.filePath, line }
+            : { source, target, kind, filePath: file.filePath, line });
         }
       }
       // A function on an object is now a symbol of its own, so a call inside it no longer
@@ -170,12 +196,19 @@ class Resolver {
     if (list) list.push({ source, line }); else this.possible.set(key, [{ source, line }]);
   }
 
+  /** Possible uses are kept by name, and a name in Python says nothing about the same name in JavaScript. */
+  private inLanguage(usage: FileUsage, name: string): string {
+    return usage.language ? `${usage.language} ${name}` : name;
+  }
+
   private markPossible(): number {
     let count = 0;
     for (const file of this.files) {
       if (!file.usage) continue;
       for (const symbol of file.symbols) {
-        const byName = symbol.kind === 'method' || symbol.kind === 'property' ? this.possible.get(symbol.name) ?? [] : [];
+        // In Python a function of a module is reached as `x.name` too, and x can be anything.
+        const isMember = symbol.kind === 'method' || symbol.kind === 'property' || (file.usage.language === 'python' && ['function', 'class'].includes(symbol.kind));
+        const byName = isMember ? this.possible.get(this.inLanguage(file.usage, symbol.name)) ?? [] : [];
         const uses = [...byName, ...this.possible.get(symbol.id) ?? []].filter(use => use.source !== symbol.id);
         if (!uses.length) continue;
         symbol.metadata = { ...symbol.metadata, possibleUses: uses.length, possibleUseSites: uses.slice(0, MAX_POSSIBLE_USES) };
@@ -195,15 +228,34 @@ class Resolver {
           const list = this.derived.get(base.declaration);
           if (list) list.push(place); else this.derived.set(base.declaration, [place]);
         }
+        if (declaration.shared) {
+          if (this.hasOutsideBase(place)) this.addOutsideCalls(declaration);
+          continue;
+        }
         if (declaration.kind === 'class' && declaration.bases?.length && !this.bases(place).some(base => base.declaration.kind === 'class')
           && !(declaration.bases[0][0] === 'global' && GLOBAL_CLASSES.has(declaration.bases[0][1]))) {
           // The base class comes from outside the project and may call any method it knows of.
-          for (const member of Object.values(declaration.members)) {
-            if (member.symbol && declaration.symbol) this.addPossible(member.symbol, declaration.symbol, this.symbols.get(declaration.symbol)?.startLine ?? 1);
-          }
+          this.addOutsideCalls(declaration);
         }
       }
     }
+  }
+
+  private addOutsideCalls(declaration: Declaration): void {
+    for (const member of Object.values(declaration.members)) {
+      if (member.symbol && declaration.symbol) this.addPossible(member.symbol, declaration.symbol, this.symbols.get(declaration.symbol)?.startLine ?? 1);
+    }
+  }
+
+  /** Whether a Python class has a base that is not known, however far up. */
+  private hasOutsideBase({ file, declaration }: Place, seen = new Set<Declaration>()): boolean {
+    if (seen.has(declaration)) return false;
+    seen.add(declaration);
+    return (declaration.bases ?? []).some(expr => {
+      if (expr[0] === 'basic') return false;
+      const bases = this.value(file, expr).flatMap(value => value.kind === 'static' ? [value.of] : []);
+      return !bases.length || bases.some(base => this.hasOutsideBase(base, seen));
+    });
   }
 
   private bases(place: Place, withCopied = true): Place[] {
@@ -238,13 +290,25 @@ class Resolver {
       // `var f = require('./x').f` and `const { f } = require('./x')` are other names for what the file exports.
       // Taking a member out of anything else is a use where that happens, so nothing is unknown here.
       const value = binding.value;
+      if (usage.language) {
+        // `try: from a import f` and `except ImportError: from b import f` give two.
+        const values = (value?.[0] === 'any' ? value[1] : value ? [value] : []).filter(item => item[0] === 'import' || item[0] === 'module');
+        const found = values.map(item => this.targets(file, item));
+        const result = new Set(found.flatMap(item => [...item ?? []]));
+        if (binding.symbol) result.add(binding.symbol);
+        return result;
+      }
       const follows = value && (value[0] === 'import' || value[0] === 'module' || (value[0] === 'member' && (!binding.symbol || this.isModule(usage, value[1]))));
       const result = new Set(follows ? this.targets(file, value) : []);
       if (binding.symbol) result.add(binding.symbol);
       return result;
     }
     if (expr[0] === 'module') return new Set(this.moduleSymbols(expr[1]));
-    if (expr[0] === 'import') return this.exportTargets(expr[1], expr[2]);
+    if (expr[0] === 'import') {
+      const found = this.exportTargets(expr[1], expr[2]);
+      // A Python module can be given names while it runs.
+      return usage.language && !found.size && !this.exportOf(expr[1], expr[2]).length ? undefined : found;
+    }
     if (expr[0] !== 'member') return new Set();
     const objects = this.value(file, expr[1]);
     // A comment can call something a text that is not, so in JavaScript only a text itself proves it.
@@ -254,17 +318,20 @@ class Resolver {
     let unsure = false;
     for (const object of objects) {
       if (object.kind === 'module') {
-        for (const id of this.exportTargets(object.file, expr[2])) result.add(id);
+        const exported = this.exportTargets(object.file, expr[2]);
+        for (const id of exported) result.add(id);
+        if (usage.language && !exported.size && !this.exportOf(object.file, expr[2]).length) unsure = true;
         continue;
       }
+      const builtIn = usage.language === 'python' ? PYTHON_BUILT_IN : BUILT_IN;
       if (object.kind !== 'instance' && object.kind !== 'static') {
-        if (!BUILT_IN[object.kind].has(expr[2])) unsure = true;
+        if (!builtIn[object.kind].has(expr[2]) && !(usage.language && /^__\w+__$/.test(expr[2]))) unsure = true;
         continue;
       }
       const isStatic = object.kind === 'static';
       const members = this.members(object.of, expr[2], isStatic);
       // Code elsewhere may add a member that is not written on the object itself.
-      if (!members.length && !(object.of.declaration.kind === 'function' && BUILT_IN.signature.has(expr[2]))) unsure = true;
+      if (!members.length && !(object.of.declaration.kind === 'function' && builtIn.signature.has(expr[2]))) unsure = true;
       // `item.ready = true` on an unknown item says nothing about what declares `ready`.
       if (object.of.declaration.partial && members.every(({ member }) => !member.symbol)) unsure = true;
       for (const { place, member } of members) {
@@ -278,7 +345,7 @@ class Resolver {
           for (const id of this.targets(place.file, member.value) ?? []) result.add(id);
         }
       }
-      if (!isStatic || object.of.declaration.kind === 'object') this.addDerived(object.of, expr[2], result);
+      if (expr[1][0] !== 'super' && !object.exact && (!isStatic || object.of.declaration.kind === 'object')) this.addDerived(object.of, expr[2], result);
     }
     return !result.size && unsure ? undefined : result;
   }
@@ -331,25 +398,64 @@ class Resolver {
 
   // ── Exports ──────────────────────────────────────────────
 
-  private exportOf(file: string, name: string, seen = new Set<string>()): Array<{ file: string; expr: Expr }> {
+  private exportOf(file: string, name: string): Array<{ file: string; expr: Expr }> {
+    let known = this.exportsFound.get(file);
+    if (!known) this.exportsFound.set(file, known = new Map());
+    let found = known.get(name);
+    if (!found) known.set(name, found = this.findExport(file, name, new Set()));
+    return found;
+  }
+  private readonly exportsFound = new Map<string, Map<string, Array<{ file: string; expr: Expr }>>>();
+
+  private findExport(file: string, name: string, seen: Set<string>): Array<{ file: string; expr: Expr }> {
     const key = `${file}\n${name}`;
-    if (seen.has(key)) return [];
+    // `from pkg import part` inside `pkg/__init__.py` means the file `part.py`.
+    if (seen.has(key)) return this.submodule(file, name);
     seen.add(key);
     const usage = this.usage.get(file);
-    if (!usage) return [];
+    if (!usage) return this.submodule(file, name);
     if (Object.hasOwn(usage.exports, name)) {
       const expr = usage.exports[name];
       const final = expr[0] === 'local' && usage.bindings[expr[1]]?.value?.[0] === 'import' && !usage.bindings[expr[1]].symbol
         ? usage.bindings[expr[1]].value as Expr : expr;
-      return final[0] === 'import' ? this.exportOf(final[1], final[2], seen) : [{ file, expr: final }];
+      return final[0] === 'import' ? this.findExport(final[1], final[2], seen) : [{ file, expr: final }];
     }
     if (name === 'default' && usage.exported) return [{ file, expr: usage.exported }];
     if (name === 'default') return [];
-    const found = usage.wildcards.map(target => this.exportOf(target, name, seen)).filter(list => list.length);
+    if (usage.language === 'python') {
+      // The last `import *` that has the name sets it.
+      for (const target of [...usage.wildcards].reverse()) {
+        const all = this.usage.get(target)?.all;
+        if (all ? !all.includes(name) : name.startsWith('_')) continue;
+        const given = this.findExport(target, name, seen);
+        if (given.length) return given;
+      }
+      return this.submodule(file, name);
+    }
+    const found = usage.wildcards.map(target => this.findExport(target, name, seen)).filter(list => list.length);
     // Two wildcards with the same name are ambiguous, unless both lead to one declaration.
     const unique = new Map(found.flat().map(item => [`${item.file}\n${JSON.stringify(item.expr)}`, item]));
     return unique.size === 1 ? [...unique.values()] : [];
   }
+
+  /** `name.py` or `name/` in a Python package, which is a folder with or without an `__init__.py`. */
+  private submodule(file: string, name: string): Array<{ file: string; expr: Expr }> {
+    if (!file.endsWith('__init__.py')) return [];
+    const path = file.slice(0, -'__init__.py'.length) + name;
+    if (!this.folders) {
+      this.folders = new Set();
+      for (const known of this.usage.keys()) {
+        if (known.endsWith('.py')) for (let end = known.lastIndexOf('/'); end > 0; end = known.lastIndexOf('/', end - 1)) this.folders.add(known.slice(0, end));
+      }
+    }
+    const target = this.folders.has(path) ? `${path}/__init__.py` : `${path}.py`;
+    if (!this.folders.has(path) && !this.usage.has(target)) return [];
+    const expr = this.submodules.get(target) ?? ['module', target] as Expr;
+    this.submodules.set(target, expr);
+    return [{ file, expr }];
+  }
+  private folders?: Set<string>;
+  private readonly submodules = new Map<string, Expr>();
 
   private exportTargets(file: string, name: string): Set<string> {
     return this.once(`${file}\n${name}`, () => this.findExportTargets(file, name), () => new Set());
@@ -467,6 +573,35 @@ class Resolver {
   private computeValue(file: string, expr: Expr): Value[] {
     const usage = this.usage.get(file)!;
     switch (expr[0]) {
+      case 'tuple': {
+        const at = (index: number): Value[] => expr[1][index] ? this.value(file, expr[1][index]) : [];
+        return [this.same(expr, { kind: 'list', items: () => expr[1].flatMap(item => this.value(file, item)), at })];
+      }
+      case 'dict': return [this.same(expr, { kind: 'map', items: () => expr[2].flatMap(item => this.value(file, item)), keys: () => expr[1].flatMap(item => this.value(file, item)) })];
+      case 'each': return this.value(file, expr[1]).flatMap(value => this.each(value));
+      case 'at': return this.value(file, expr[1]).flatMap((value): Value[] => {
+        if (value.kind === 'list' && expr[2] !== null && value.at) return value.at(expr[2]);
+        if (value.kind === 'instance') {
+          const fields = this.fields(value.of);
+          return fields ? fields.flatMap((name, index) => expr[2] === null || expr[2] === index ? this.memberValue([value], name) : [])
+            : this.callMember(value, '__getitem__');
+        }
+        return value.kind === 'list' || value.kind === 'map' ? value.items() : [];
+      });
+      case 'assigned': {
+        const values = this.value(file, expr[1]);
+        return values.some(value => value.kind !== 'basic') ? values : this.value(file, expr[2]);
+      }
+      case 'except': {
+        const classes = expr[2].flatMap(item => this.value(file, item)).flatMap(value => value.kind === 'static' ? [value.of.declaration] : []);
+        return this.value(file, expr[1]).filter(value => value.kind !== 'instance' || !classes.some(item => this.isKindOf(value.of, item)));
+      }
+      case 'entered': return this.value(file, expr[1]).flatMap((value): Value[] => {
+        // A function with @contextmanager gives what it yields.
+        if (value.kind === 'list') return value.items();
+        const entered = this.callMember(value, '__enter__');
+        return entered.length ? entered : this.callMember(value, '__aenter__').flatMap(result => result.kind === 'promise' ? result.items() : [result]);
+      });
       case 'local': {
         const binding = usage.bindings[expr[1]];
         const typed = binding.type ? this.type(file, binding.type) : [];
@@ -498,13 +633,48 @@ class Resolver {
       }
       case 'super': return this.bases(this.place(file, expr[1])).filter(base => base.declaration.kind === 'class').flatMap(of =>
         [{ kind: 'instance' as const, of }, { kind: 'static' as const, of }]);
-      case 'declaration': return [{ kind: 'static', of: this.place(file, expr[1]) }];
+      case 'declaration': {
+        const of = this.place(file, expr[1]);
+        return [{ kind: 'static', of, ...(of.declaration.shared ? { exact: true } : {}) }];
+      }
+      case 'default': return this.inexact(this.value(file, expr[1]));
       case 'typed': return this.type(file, expr[1]);
       case 'parameter': return this.parameterValue(file, expr[1], expr[2]);
       case 'any': return expr[1].flatMap(item => this.value(file, item));
       case 'basic': return [{ kind: 'basic' }];
       default: return [];
     }
+  }
+
+  /** What calling a method such as `__iter__` on a value gives. */
+  private callMember(value: Value, name: string): Value[] {
+    if (value.kind !== 'instance') return [];
+    return this.members(value.of, name, false).flatMap(({ place, member }) => this.valueOfMember(place, member))
+      .flatMap(method => method.kind === 'static' && method.of.declaration.kind === 'function' ? this.results(method.of) : []);
+  }
+
+  private fields(place: Place): string[] | undefined {
+    return place.declaration.fields ?? this.bases(place).map(base => base.declaration.fields).find(Boolean);
+  }
+
+  private isKindOf(place: Place, other: Declaration, seen = new Set<Declaration>()): boolean {
+    if (place.declaration === other) return true;
+    if (seen.has(place.declaration)) return false;
+    seen.add(place.declaration);
+    return this.bases(place).some(base => this.isKindOf(base, other, seen));
+  }
+
+  /** What going through a value with Python's `for` gives. */
+  private each(value: Value): Value[] {
+    if (value.kind === 'list') return value.items();
+    if (value.kind === 'map') return value.keys?.() ?? [];
+    if (value.kind !== 'instance') return value.kind === 'static' && value.of.declaration.isEnum ? [{ kind: 'instance', of: value.of }] : [];
+    for (const [name, next] of [['__iter__', '__next__'], ['__aiter__', '__anext__']]) {
+      const items = this.callMember(value, name).flatMap(result => result.kind === 'instance'
+        ? this.callMember(result, next) : this.each(result));
+      if (items.length) return items.flatMap(item => item.kind === 'promise' ? item.items() : [item]);
+    }
+    return this.fields(value.of)?.flatMap(name => this.memberValue([value], name)) ?? this.callMember(value, '__getitem__');
   }
 
   private items(value: Value): Value[] {
@@ -519,13 +689,24 @@ class Resolver {
 
   private members(place: Place, name: string, isStatic: boolean, seen = new Set<Declaration>()): Array<{ place: Place; member: Member }> {
     const { declaration } = place;
+    if (declaration.shared) {
+      // Python looks in one class after the other, and the first that has the name gives it.
+      const found: Array<{ place: Place; member: Member }> = [];
+      for (const next of this.order(place)) {
+        if (!Object.hasOwn(next.declaration.members, name)) continue;
+        const member = next.declaration.members[name];
+        found.unshift({ place: next, member });
+        if (member.symbol || member.hides) break;
+      }
+      return found;
+    }
     if (seen.has(declaration)) return [];
     seen.add(declaration);
-    const table = isStatic && declaration.kind !== 'object' && declaration.kind !== 'enum' ? declaration.statics ?? {} : declaration.members;
+    const table = isStatic && !declaration.shared && declaration.kind !== 'object' && declaration.kind !== 'enum' ? declaration.statics ?? {} : declaration.members;
     if (Object.hasOwn(table, name)) {
       const own = { place, member: table[name] };
       // `this.x = 1` in a class that inherits x sets the inherited one.
-      return own.member.symbol || declaration.kind !== 'class' ? [own]
+      return own.member.symbol || own.member.hides || declaration.kind !== 'class' ? [own]
         : [...this.bases(place).flatMap(base => this.members(base, name, isStatic, seen)), own];
     }
     if (declaration.kind === 'alias' && declaration.alias) {
@@ -535,6 +716,29 @@ class Resolver {
       .flatMap(value => value.kind === 'static' || value.kind === 'instance' ? [value.of] : []) : this.bases(place));
     return inherited.flatMap(base => this.members(base, name, isStatic && base.declaration.kind !== 'interface', seen));
   }
+
+  /** The order in which Python looks through a class and its bases ("C3"). */
+  private order(place: Place, seen = new Set<Declaration>()): Place[] {
+    const known = this.orders.get(place.declaration);
+    if (known) return known;
+    if (seen.has(place.declaration)) return [place];
+    const inner = new Set([...seen, place.declaration]);
+    const bases = this.bases(place);
+    const lists = [...bases.map(base => [...this.order(base, inner)]), [...bases]].filter(list => list.length);
+    const result = [place];
+    while (lists.some(list => list.length)) {
+      const open = lists.filter(list => list.length);
+      const next = (open.find(([first]) => open.every(list => !list.slice(1).some(item => item.declaration === first.declaration))) ?? open[0])[0];
+      result.push(next);
+      for (const list of lists) {
+        const index = list.findIndex(item => item.declaration === next.declaration);
+        if (index >= 0) list.splice(index, 1);
+      }
+    }
+    if (!seen.size) this.orders.set(place.declaration, result);
+    return result;
+  }
+  private readonly orders = new WeakMap<Declaration, Place[]>();
 
   private valueOfMember(place: Place, member: Member): Value[] {
     const typed = member.type ? this.type(place.file, member.type) : [];
@@ -547,6 +751,17 @@ class Resolver {
       if (object.kind === 'module') return this.exportOf(object.file, name).flatMap(item => this.value(item.file, item.expr));
       if (object.kind === 'instance' || object.kind === 'static') {
         if (name === 'prototype' && object.kind === 'static') return [{ kind: 'instance', of: object.of }];
+        if (name === '__class__' && object.kind === 'instance') return [{ kind: 'static', of: object.of }];
+        if (object.of.declaration.shared) {
+          // The class nearest to this one says what the name holds.
+          let found: Value[] = [];
+          for (const { place, member } of this.members(object.of, name, false).reverse()) {
+            const values = this.inexact(this.valueOfMember(place, member));
+            if (values.some(value => value.kind !== 'basic')) return values;
+            if (!found.length) found = values;
+          }
+          return found;
+        }
         const own = this.members(object.of, name, object.kind === 'static').flatMap(({ place, member }) => this.valueOfMember(place, member));
         if (own.length || !Object.hasOwn(object.of.declaration.members, '[]')) return own;
         return this.items(object);
@@ -554,6 +769,11 @@ class Resolver {
       if (name === 'length' || name === 'size') return [{ kind: 'basic' }];
       return [];
     });
+  }
+
+  /** A class that a field or parameter holds can be replaced by one that extends it. */
+  private inexact(values: Value[]): Value[] {
+    return values.map(value => value.kind === 'static' && value.exact ? { kind: 'static', of: value.of } : value);
   }
 
   private results(place: Place): Value[] {
@@ -571,10 +791,12 @@ class Resolver {
   }
 
   private callValue(file: string, call: Expr, callee: Expr, callback?: Expr): Value[] {
+    let given: Value[] = [];
     if (callee[0] === 'member') {
       const method = callee[2];
       const objects = this.value(file, callee[1]);
       const builtin = objects.flatMap((object): Value[] => {
+        if (this.usage.get(file)!.language === 'python') return this.pythonMethod(call, object, method);
         if (object.kind === 'list') {
           if (SAME_LIST.has(method)) return [object];
           if (ONE_ITEM.has(method)) return object.items();
@@ -596,15 +818,36 @@ class Resolver {
       });
       // `let item = this; item = item.parent` can be null too, which says nothing about the rest.
       const isOnlyBasic = builtin.every(value => value.kind === 'basic') && objects.some(object => object.kind !== 'basic');
-      if (builtin.length && !isOnlyBasic) return builtin;
+      if (builtin.length && !isOnlyBasic && this.usage.get(file)!.language !== 'python') return builtin;
+      given = builtin;
       if (callee[1][0] === 'global' && callee[1][1] === 'Object' && method === 'values') return [];
     }
-    return this.value(file, callee).flatMap((value): Value[] => {
+    return [...this.usage.get(file)!.language === 'python' ? given : [], ...this.value(file, callee).flatMap((value): Value[] => {
+      if (value.kind === 'static' && value.of.declaration.shared) return [{ kind: 'instance', of: value.of, ...(value.exact ? { exact: true } : {}) }];
       if (value.kind === 'static') return value.of.declaration.kind === 'function' ? this.results(value.of) : [];
+      if (value.kind === 'instance' && value.of.declaration.shared) return this.callMember(value, '__call__');
       if (value.kind === 'signature') return value.returns ? this.type(value.file, value.returns) : [];
       if (value.kind === 'instance' && value.of.declaration.returns) return this.type(value.of.file, value.of.declaration.returns);
       return [];
-    });
+    })];
+  }
+
+  /** What a method of a Python list, dict or text gives. */
+  private pythonMethod(call: Expr, object: Value, method: string): Value[] {
+    if (object.kind === 'basic') return [object];
+    if (object.kind === 'list') {
+      if (['copy', 'union', 'difference', 'intersection', '__add__', '__mul__', '__or__', '__and__', '__sub__'].includes(method)) return [object];
+      return method === 'pop' || method === 'popleft' ? object.items() : [];
+    }
+    if (object.kind === 'map') {
+      if (['get', 'pop', 'setdefault'].includes(method)) return object.items();
+      if (method === 'values') return [this.later(call, 'list', object.items)];
+      if (method === 'keys') return [this.later(call, 'list', () => object.keys?.() ?? [])];
+      if (method === 'items') return [this.later(call, 'list', () => [this.same(object, { kind: 'list',
+        items: () => [...object.keys?.() ?? [], ...object.items()], at: index => index === 0 ? object.keys?.() ?? [] : object.items() })])];
+      return method === 'copy' || method === '__or__' ? [object] : [];
+    }
+    return object.kind === 'promise' && method === 'result' ? object.items() : [];
   }
 
   // ── Types ────────────────────────────────────────────────
@@ -617,6 +860,10 @@ class Resolver {
     switch (type[0]) {
       case 'basic': return [{ kind: 'basic' }];
       case 'array': return [this.later(type, 'list', () => this.type(file, type[1]))];
+      case 'tuple': return [this.same(type, { kind: 'list', items: () => type[1].flatMap(item => this.type(file, item)),
+        at: index => type[1][index] ? this.type(file, type[1][index]) : [] })];
+      case 'dict': return [this.same(type, { kind: 'map', items: () => this.type(file, type[2]), keys: () => this.type(file, type[1]) })];
+      case 'classOf': return this.type(file, type[1]).flatMap(value => value.kind === 'instance' ? [{ kind: 'static' as const, of: value.of }] : []);
       case 'union': {
         const values = type[1].flatMap(item => this.type(file, item));
         const members = values.filter(value => value.kind !== 'basic');
@@ -624,7 +871,7 @@ class Resolver {
       }
       case 'shape': return [{ kind: 'instance', of: this.place(file, type[1]) }];
       case 'function': return [this.same(type, { kind: 'signature', file, returns: type[1], parameters: type[2] })];
-      case 'valueOf': return this.value(file, type[1]);
+      case 'valueOf': return this.inexact(this.value(file, type[1]));
       case 'field': {
         const objects = this.type(file, type[1]);
         return type[2] === '[]' ? objects.flatMap(value => this.items(value)) : this.memberValue(objects, type[2]);
@@ -654,12 +901,36 @@ class Resolver {
       }
       return [];
     }
-    return this.typeDeclarations(file, name).flatMap((place): Value[] => {
+    const places = this.typeDeclarations(file, name);
+    if (!places.length && this.usage.get(file)!.language === 'python') {
+      // `Future = asyncio.Future` in one file, `Future[X]` in another.
+      const outside = this.outsideName(file, name);
+      const known = this.outsideTypes.get(type) ?? (outside ? outsideType(outside, parameters) : ['unknown'] as Type);
+      this.outsideTypes.set(type, known);
+      return known[0] === 'name' && known[1][0] !== 'global' ? [] : this.type(file, known);
+    }
+    return places.flatMap((place): Value[] => {
       const { declaration } = place;
       if (declaration.kind === 'alias') return declaration.alias ? this.type(place.file, declaration.alias) : [];
       if (declaration.kind === 'enum') return [{ kind: 'basic' }];
       return [{ kind: 'instance', of: place }];
     });
+  }
+
+  private readonly outsideTypes = new WeakMap<Type, Type>();
+
+  /** The name that something has in the package it comes from, through other names for it in this project. */
+  private outsideName(file: string, expr: Expr, depth = 0): string | undefined {
+    if (depth > 10) return undefined;
+    if (expr[0] === 'external') return expr[1];
+    if (expr[0] === 'global') return expr[1];
+    if (expr[0] === 'local') {
+      const { value, symbol } = this.usage.get(file)!.bindings[expr[1]];
+      return value && !(symbol && value[0] === 'declaration') ? this.outsideName(file, value, depth + 1) : undefined;
+    }
+    const found = expr[0] === 'import' ? this.exportOf(expr[1], expr[2])
+      : expr[0] === 'member' ? this.value(file, expr[1]).flatMap(value => value.kind === 'module' ? this.exportOf(value.file, expr[2]) : []) : [];
+    return found.length ? this.outsideName(found[0].file, found[0].expr, depth + 1) : undefined;
   }
 
   private typeDeclarations(file: string, name: Expr): Place[] {
@@ -674,6 +945,11 @@ class Resolver {
     if (name[0] === 'declaration') return [this.place(file, name[1])];
     if (name[0] === 'member') {
       const root = name[1][0] === 'local' ? this.usage.get(file)!.bindings[name[1][1]].value ?? name[1] : name[1];
+      if (this.usage.get(file)!.language === 'python') {
+        return this.value(file, name[1]).flatMap(value => value.kind === 'module' ? this.exportOf(value.file, name[2])
+          .flatMap(item => item.expr[0] === 'module' ? [] : this.typeDeclarations(item.file, item.expr))
+          : value.kind === 'static' ? this.memberValue([value], name[2]).flatMap(item => item.kind === 'static' ? [item.of] : []) : []);
+      }
       if (root[0] === 'module') return this.exportOf(root[1], name[2]).flatMap(item => this.typeDeclarations(item.file, item.expr));
       return this.value(file, name[1]).flatMap(value => value.kind === 'static' && Object.hasOwn(value.of.declaration.statics ?? {}, name[2])
         ? this.typeDeclarations(value.of.file, value.of.declaration.statics![name[2]].value ?? ['unknown']) : []);
@@ -693,7 +969,7 @@ class Resolver {
 
   private parameters(place: Place): Type[] {
     if (place.declaration.kind !== 'class') return place.declaration.parameters ?? [];
-    const own = new Map(Object.entries(place.declaration.members)).get('constructor');
+    const own = new Map(Object.entries(place.declaration.members)).get(place.declaration.shared ? '__init__' : 'constructor');
     if (own?.value?.[0] !== 'declaration') return [];
     return this.usage.get(place.file)!.declarations[own.value[1]].parameters ?? [];
   }
@@ -734,8 +1010,8 @@ function unique(values: Value[]): Value[] {
 
 function identity(value: Value): unknown {
   switch (value.kind) {
-    case 'instance': return value.of.declaration;
-    case 'static': return `static${id(value.of.declaration)}`;
+    case 'instance': return value.exact ? `exact${id(value.of.declaration)}` : value.of.declaration;
+    case 'static': return `static${id(value.of.declaration)}${value.exact ? 'exact' : ''}`;
     case 'module': return value.file;
     case 'basic': return 'basic';
     default: return value;

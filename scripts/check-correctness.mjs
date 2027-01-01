@@ -187,6 +187,8 @@ function measure(project, scope) {
     const set = [declaration, declaration.parent].find(item => item && ts.isBinaryExpression(item) && ts.isPropertyAccessExpression(item.left));
     const field = set && program.getTypeChecker().getSymbolAtLocation(set.left.name);
     if (field?.declarations?.some(item => found.includes(item))) return false;
+    // `super.run()` runs the base's own `run`, never one that overrides it.
+    if (parent.expression.kind === ts.SyntaxKind.SuperKeyword) return true;
     // A method that this one overrides is still a use of this one.
     const checker = program.getTypeChecker();
     const bases = type => (type.isClassOrInterface() ? checker.getBaseTypes(type) : []).flatMap(base => [base, ...bases(base)]);

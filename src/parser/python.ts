@@ -1,3 +1,4 @@
+import { collectPythonUsage } from './python-usage.js';
 import { withSyntaxErrors } from './syntax-errors.js';
 import { canonicalPath, isWithinRoot } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -12,8 +13,8 @@ interface Context {
   symbols: SymbolNode[];
   edges: SymbolEdge[];
   currentScope: string[];
-  currentClass: string | null;
-  imports: Map<string, string>; // Map<importedName, resolvedSymbolId or module path>
+  /** Whether the code being read stands directly in a class. */
+  isInClass: boolean;
   unresolvedImports: UnresolvedImport[];
   typingAliases: Set<string>;
   typeCheckingNames: Set<string>;
@@ -35,8 +36,7 @@ export function parsePythonFile(
     symbols: [],
     edges: [],
     currentScope: [],
-    currentClass: null,
-    imports: new Map(),
+    isInClass: false,
     unresolvedImports: [],
     typingAliases: new Set(['typing']),
     typeCheckingNames: new Set(),
@@ -44,10 +44,12 @@ export function parsePythonFile(
   
   walkNode(tree.rootNode, context);
   
+  const usage = collectPythonUsage(tree!.rootNode, filePath, context.symbols, name => resolveModule(name, filePath, projectRoot));
   return withSyntaxErrors({
     filePath,
     symbols: context.symbols,
     edges: context.edges,
+    usage,
     ...(context.unresolvedImports.length ? { unresolvedImports: context.unresolvedImports } : {}),
   }, tree!.rootNode, sourceCode);
 }
@@ -58,14 +60,13 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
 
   if (handledChildren) return;
 
-  // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child) {
-      walkNode(child, context);
-    }
+  // Only statements hold other statements, so expressions need no visit.
+  for (const child of node.namedChildren) {
+    if (child && HOLDS_STATEMENTS.test(child.type)) walkNode(child, context);
   }
 }
+
+const HOLDS_STATEMENTS = /^(?:block|ERROR|.*(?:_statement|_clause|_definition))$/;
 
 function processNode(node: Parser.SyntaxNode, context: Context): boolean {
   const type = node.type;
@@ -86,12 +87,6 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
     case 'import_from_statement':
       processImportFromStatement(node, context);
       return false;
-    case 'decorated_definition':
-      processDecoratedDefinition(node, context);
-      return true;
-    case 'call':
-      processCallExpression(node, context);
-      return false;
     default:
       return false;
   }
@@ -102,14 +97,12 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
   if (!nameNode) return;
   
   const name = nodeText(nameNode, context);
-  const isAsync = node.text.startsWith('async ');
-  
-  // Determine if this is a method (inside a class) or a function
-  const kind = context.currentClass ? 'method' : 'function';
-  const scope = context.currentClass || undefined;
+  // A function inside a method is a function, and its name starts with everything around it.
+  const kind = context.isInClass ? 'method' : 'function';
+  const scope = context.currentScope.join('.') || undefined;
   
   // Check if it's exported (module-level for Python)
-  const exported = context.currentScope.length === 0 && !context.currentClass;
+  const exported = !scope;
   
   const symbolId = `${context.filePath}::${scope ? scope + '.' : ''}${name}`;
   
@@ -124,23 +117,17 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
     scope,
   });
   
-  // Enter function scope
+  walkBody(node, name, false, context);
+}
+
+function walkBody(node: Parser.SyntaxNode, name: string, isClass: boolean, context: Context): void {
+  const wasInClass = context.isInClass;
+  context.isInClass = isClass;
   context.currentScope.push(name);
-  
-  // Process default parameter values (e.g. def f(x=foo()):) for call edges
-  const parameters = findChildByType(node, 'parameters');
-  if (parameters) {
-    walkNode(parameters, context);
-  }
-  
-  // Process function body for calls
   const body = findChildByType(node, 'block');
-  if (body) {
-    walkNode(body, context);
-  }
-  
-  // Exit function scope
+  if (body) walkNode(body, context);
   context.currentScope.pop();
+  context.isInClass = wasInClass;
 }
 
 function processClassDefinition(node: Parser.SyntaxNode, context: Context): void {
@@ -149,7 +136,7 @@ function processClassDefinition(node: Parser.SyntaxNode, context: Context): void
   
   const name = nodeText(nameNode, context);
   const exported = context.currentScope.length === 0; // Module-level classes are exported
-  const outerScope = context.currentClass || undefined;
+  const outerScope = context.currentScope.join('.') || undefined;
   
   const symbolId = `${context.filePath}::${outerScope ? outerScope + '.' : ''}${name}`;
   
@@ -164,46 +151,7 @@ function processClassDefinition(node: Parser.SyntaxNode, context: Context): void
     scope: outerScope,
   });
   
-  // Process base classes (inheritance)
-  const argumentList = findChildByType(node, 'argument_list');
-  if (argumentList) {
-    for (let i = 0; i < argumentList.childCount; i++) {
-      const arg = argumentList.child(i);
-      if (arg && (arg.type === 'identifier' || arg.type === 'attribute')) {
-        const baseName = nodeText(arg, context);
-        
-        // Try to resolve the base class
-        const baseId = resolveSymbol(baseName, context);
-        if (baseId) {
-          context.edges.push({
-            source: symbolId,
-            target: baseId,
-            kind: 'inherits',
-            filePath: context.filePath,
-            line: arg.startPosition.row + 1,
-          });
-        }
-      }
-    }
-    // Walk the argument list itself so any call expressions inside base
-    // class arguments (e.g. metaclass factories) still produce edges.
-    walkNode(argumentList, context);
-  }
-  
-  // Enter class scope
-  const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
-  
-  // Process class body
-  const body = findChildByType(node, 'block');
-  if (body) {
-    walkNode(body, context);
-  }
-  
-  // Exit class scope
-  context.currentScope.pop();
-  context.currentClass = oldClass;
+  walkBody(node, name, true, context);
 }
 
 function processExpressionStatement(node: Parser.SyntaxNode, context: Context): void {
@@ -246,16 +194,15 @@ function processImportStatement(node: Parser.SyntaxNode, context: Context): void
       context.typingAliases.add(importedName);
       continue;
     }
-    const resolvedPath = resolveFirstPartyAbsolutePath(moduleName, context.projectRoot);
+    const resolvedPath = resolveFirstPartyAbsolutePath(moduleName, context.projectRoot, context.filePath);
     if (!resolvedPath) {
-      if (isFirstPartyAbsolute(moduleName, context.projectRoot)) context.unresolvedImports.push({
+      if (isFirstPartyAbsolute(moduleName, context.projectRoot, context.filePath)) context.unresolvedImports.push({
         fromFile: context.filePath, specifier: moduleName, reason: 'first-party-not-found',
       });
       continue; // stdlib/third-party: no project edge
     }
     const typeOnly = isTypeCheckingImport(node, context);
     const targetId = `${resolvedPath}::__file__`;
-    context.imports.set(importedName, targetId);
     context.edges.push({ source: `${context.filePath}::__file__`, target: targetId,
       kind: typeOnly ? 'references-type' : 'imports', filePath: context.filePath,
       line: node.startPosition.row + 1, ...(typeOnly ? { typeOnlyImport: true } : {}),
@@ -320,11 +267,11 @@ function processImportFromStatement(node: Parser.SyntaxNode, context: Context): 
   // Resolve the module path
   const resolvedPath = resolveImportPath(moduleName, context.filePath, context.projectRoot);
   if (!moduleName.startsWith('.')) {
-    const firstPartyPath = resolveFirstPartyAbsolutePath(moduleName, context.projectRoot);
+    const firstPartyPath = resolveFirstPartyAbsolutePath(moduleName, context.projectRoot, context.filePath);
     const targetPaths = new Set<string>();
     for (const imported of importedNames) {
       const childPath = imported.name === '*' ? null
-        : resolveFirstPartyAbsolutePath(`${moduleName}.${imported.name}`, context.projectRoot);
+        : resolveFirstPartyAbsolutePath(`${moduleName}.${imported.name}`, context.projectRoot, context.filePath);
       if (childPath || firstPartyPath) targetPaths.add(childPath ?? firstPartyPath!);
     }
     if (!importedNames.length && firstPartyPath) targetPaths.add(firstPartyPath);
@@ -334,7 +281,7 @@ function processImportFromStatement(node: Parser.SyntaxNode, context: Context): 
       filePath: context.filePath, line: node.startPosition.row + 1,
       ...(typeOnly ? { typeOnlyImport: true } : {}), importSpecifier: moduleName,
     });
-    if (!targetPaths.size && isFirstPartyAbsolute(moduleName, context.projectRoot)) {
+    if (!targetPaths.size && isFirstPartyAbsolute(moduleName, context.projectRoot, context.filePath)) {
       context.unresolvedImports.push({ fromFile: context.filePath, specifier: moduleName,
         reason: 'first-party-not-found' });
     }
@@ -377,8 +324,6 @@ function processImportFromStatement(node: Parser.SyntaxNode, context: Context): 
       
       const targetId = `${resolvedPath}::${importedName}`;
       
-      context.imports.set(importedName, targetId);
-      
       context.edges.push({
         source: sourceId,
         target: targetId,
@@ -405,107 +350,33 @@ function isTypeCheckingImport(node: Parser.SyntaxNode, context: Context): boolea
   return false;
 }
 
-function processDecoratedDefinition(node: Parser.SyntaxNode, context: Context): void {
-  // @decorator
-  // def function(): ...
-  
-  // Get all decorators
-  const decoratorNodes: Parser.SyntaxNode[] = [];
-  const decorators: string[] = [];
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child && child.type === 'decorator') {
-      decoratorNodes.push(child);
-      const decoratorName = extractDecoratorName(child, context);
-      if (decoratorName) {
-        decorators.push(decoratorName);
-      }
-    }
-  }
-  
-  // Walk each decorator node so call expressions inside decorator
-  // arguments (e.g. @app.route('/x')) still produce 'calls' edges. The
-  // generic recursion no longer reaches these once this node claims its
-  // children, so we must do it explicitly.
-  for (const decoratorNode of decoratorNodes) {
-    walkNode(decoratorNode, context);
-  }
-  
-  // Process the definition (function or class)
-  const definition = findChildByType(node, 'function_definition') || findChildByType(node, 'class_definition');
-  if (definition) {
-    // First process the definition to create the symbol
-    processNode(definition, context);
-    
-    // Then create decorator edges
-    const nameNode = findChildByType(definition, 'identifier');
-    if (nameNode) {
-      const targetName = nodeText(nameNode, context);
-      const targetScope = context.currentClass || undefined;
-      const targetId = `${context.filePath}::${targetScope ? targetScope + '.' : ''}${targetName}`;
-      
-      for (const decoratorName of decorators) {
-        const decoratorId = resolveSymbol(decoratorName, context);
-        if (decoratorId) {
-          context.edges.push({
-            source: decoratorId,
-            target: targetId,
-            kind: 'decorates',
-            filePath: context.filePath,
-            line: node.startPosition.row + 1,
-          });
-        }
-      }
-    }
-  }
-}
-
-function processCallExpression(node: Parser.SyntaxNode, context: Context): void {
-  // function_name()
-  // ClassName()
-  // obj.method()
-  
-  const functionNode = node.childForFieldName('function');
-  if (!functionNode) return;
-  
-  let calleeName: string;
-  
-  if (functionNode.type === 'identifier') {
-    calleeName = nodeText(functionNode, context);
-  } else if (functionNode.type === 'attribute') {
-    // obj.method() → get "method"
-    const attrNode = functionNode.childForFieldName('attribute');
-    if (!attrNode) return;
-    calleeName = nodeText(attrNode, context);
-  } else {
-    return;
-  }
-  
-  // Skip Python builtins
-  const builtins = ['print', 'len', 'str', 'int', 'float', 'list', 'dict', 'set', 'tuple', 'range', 'enumerate', 'zip', 'map', 'filter', 'open', 'type', 'isinstance', 'hasattr', 'getattr', 'setattr'];
-  if (builtins.includes(calleeName)) return;
-  
-  const callerId = getCurrentSymbolId(context);
-  if (!callerId) return;
-  
-  const calleeId = resolveSymbol(calleeName, context);
-  if (calleeId) {
-    context.edges.push({
-      source: callerId,
-      target: calleeId,
-      kind: 'calls',
-      filePath: context.filePath,
-      line: node.startPosition.row + 1,
-    });
-  }
-}
-
 // Helper functions
 
-function resolveFirstPartyAbsolutePath(moduleName: string, projectRoot: string): string | null {
+/** Modules that come with Python. Written out, so that no answer depends on the Python of this computer. */
+const STANDARD_MODULES = new Set(`
+  abc aifc annotationlib antigravity argparse array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii
+  bisect builtins bz2 cProfile calendar cgi cgitb chunk cmath cmd code codecs codeop collections colorsys compileall
+  compression concurrent configparser contextlib contextvars copy copyreg crypt csv ctypes curses dataclasses datetime
+  dbm decimal difflib dis distutils doctest email encodings ensurepip enum errno faulthandler fcntl filecmp fileinput
+  fnmatch fractions ftplib functools gc genericpath getopt getpass gettext glob graphlib grp gzip hashlib heapq hmac
+  html http idlelib imaplib imghdr imp importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale
+  logging lzma mailbox mailcap marshal math mimetypes mmap modulefinder msilib msvcrt multiprocessing netrc nis nntplib
+  nt ntpath nturl2path numbers opcode operator optparse os ossaudiodev pathlib pdb pickle pickletools pipes pkgutil
+  platform plistlib poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data pyexpat
+  queue quopri random re readline reprlib resource rlcompleter runpy sched secrets select selectors shelve shlex shutil
+  signal site smtplib sndhdr socket socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics
+  string stringprep struct subprocess sunau symtable sys sysconfig syslog tabnanny tarfile telnetlib tempfile termios
+  textwrap this threading time timeit tkinter token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo
+  types typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib
+  xml xmlrpc zipapp zipfile zipimport zlib zoneinfo`.trim().split(/\s+/));
+
+function resolveFirstPartyAbsolutePath(moduleName: string, projectRoot: string, currentFile: string): string | null {
   if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(moduleName)) return null;
   const modulePath = moduleName.replace(/\./g, '/');
-  for (const sourceRoot of [projectRoot, join(projectRoot, 'src')]) {
+  const ownFolder = dirname(join(projectRoot, currentFile));
+  // A script finds the files next to it, unless its folder is a package or Python has a module of that name.
+  const isScript = !STANDARD_MODULES.has(moduleName.split('.')[0]) && !existsSync(join(ownFolder, '__init__.py'));
+  for (const sourceRoot of [projectRoot, join(projectRoot, 'src'), ...(isScript ? [ownFolder] : [])]) {
     for (const candidate of [join(sourceRoot, `${modulePath}.py`), join(sourceRoot, modulePath, '__init__.py')]) {
       if (isWithinRoot(resolve(candidate), resolve(projectRoot))
         && existsSync(candidate) && statSync(candidate).isFile()) {
@@ -516,8 +387,30 @@ function resolveFirstPartyAbsolutePath(moduleName: string, projectRoot: string):
   return null;
 }
 
-function isFirstPartyAbsolute(moduleName: string, projectRoot: string): boolean {
-  return !!resolveFirstPartyAbsolutePath(moduleName.split('.')[0], projectRoot);
+/**
+ * The file a module name leads to, for following names. A package without an `__init__.py` is
+ * named by the one it could have, and the files inside it are found from there.
+ */
+function resolveModule(moduleName: string, currentFile: string, projectRoot: string): string | null {
+  const dots = /^\.*/.exec(moduleName)![0].length;
+  const path = moduleName.slice(dots).replace(/\./g, '/');
+  if (!dots) {
+    const found = resolveFirstPartyAbsolutePath(moduleName, projectRoot, currentFile);
+    if (found) return found;
+  }
+  let folder = dirname(join(projectRoot, currentFile));
+  for (let level = 1; level < dots; level++) folder = dirname(folder);
+  for (const root of dots ? [folder] : [projectRoot, join(projectRoot, 'src')]) {
+    const target = join(root, path);
+    if (!isWithinRoot(resolve(target), resolve(projectRoot))) continue;
+    if (path && existsSync(`${target}.py`)) return canonicalPath(`${target}.py`, projectRoot);
+    if (existsSync(target) && statSync(target).isDirectory()) return canonicalPath(join(target, '__init__.py'), projectRoot);
+  }
+  return null;
+}
+
+function isFirstPartyAbsolute(moduleName: string, projectRoot: string, currentFile: string): boolean {
+  return !!resolveFirstPartyAbsolutePath(moduleName.split('.')[0], projectRoot, currentFile);
 }
 
 function resolveImportPath(moduleName: string, currentFile: string, projectRoot: string): string | null {
@@ -580,45 +473,6 @@ function resolveImportPath(moduleName: string, currentFile: string, projectRoot:
   return null;
 }
 
-function resolveSymbol(name: string, context: Context): string | null {
-  // Check imports first
-  if (context.imports.has(name)) {
-    return context.imports.get(name) || null;
-  }
-  
-  // Check current file symbols
-  const currentFileId = `${context.filePath}::${name}`;
-  const symbol = context.symbols.find(s => s.id === currentFileId);
-  if (symbol) {
-    return currentFileId;
-  }
-  
-  // Check current class
-  if (context.currentClass) {
-    const classMethodId = `${context.filePath}::${context.currentClass}.${name}`;
-    const classMethod = context.symbols.find(s => s.id === classMethodId);
-    if (classMethod) {
-      return classMethodId;
-    }
-  }
-  
-  return null;
-}
-
-function extractDecoratorName(node: Parser.SyntaxNode, context: Context): string | null {
-  // @decorator_name or @module.decorator_name
-  const identifier = findChildByType(node, 'identifier');
-  const attribute = findChildByType(node, 'attribute');
-  
-  if (attribute) {
-    return nodeText(attribute, context);
-  } else if (identifier) {
-    return nodeText(identifier, context);
-  }
-  
-  return null;
-}
-
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
   for (let i = 0; i < node.childCount; i++) {
     const child = node.child(i);
@@ -631,11 +485,6 @@ function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNo
 
 function nodeText(node: Parser.SyntaxNode, context: Context): string {
   return context.sourceCode.substring(node.startIndex, node.endIndex);
-}
-
-function getCurrentSymbolId(context: Context): string | null {
-  if (context.currentScope.length === 0) return null;
-  return `${context.filePath}::${context.currentScope.join('.')}`;
 }
 
 // Export as LanguageParser interface

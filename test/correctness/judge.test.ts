@@ -42,3 +42,11 @@ it('leaves out `this.run()` in one subclass as a use of the `run` of another', (
     'b.ts': "import { Base } from './base';\nexport class B extends Base {\n  run() { return 3; }\n}",
   })).toBe(1);
 }, 60_000);
+
+it('leaves out `super.run()` in one subclass as a use of the `run` of another', () => {
+  expect(realLinks({
+    'base.ts': 'export class Base { run() { return 1; } }',
+    'a.ts': "import { Base } from './base';\nexport class A extends Base {\n  run() { return super.run(); }\n}",
+    'b.ts': "import { Base } from './base';\nexport class B extends Base {\n  run() { return 3; }\n}",
+  })).toBe(1);
+}, 60_000);
