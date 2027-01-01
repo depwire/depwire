@@ -193,11 +193,8 @@ function walkNodeContents(node: any, context: Context): void {
   if (handledChildren) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child) {
-      walkNode(child, context);
-    }
+  for (const child of node.children) {
+    if (child) walkNode(child, context);
   }
 }
 

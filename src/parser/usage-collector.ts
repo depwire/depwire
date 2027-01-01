@@ -10,6 +10,7 @@ type FunctionState = { declaration: Declaration; thisOf?: number; /** `function 
 const UNKNOWN: Expr = ['unknown'];
 const BASIC: Expr = ['basic'];
 const BASIC_TYPE: Type = ['basic'];
+const PLAIN_TYPES = new Set(['string', 'number', 'boolean', 'void']);
 const UNKNOWN_TYPE: Type = ['unknown'];
 const FUNCTIONS = new Set(['function_declaration', 'generator_function_declaration', 'function_expression', 'function',
   'generator_function', 'arrow_function', 'method_definition', 'function_signature']);
@@ -1198,6 +1199,9 @@ class Collector {
 
   private commentType(text: string): Type | undefined {
     const plain = text.trim().replace(/=$/, '').replace(/^[?!]|[?!]$/g, '').replace(/\.</g, '<');
+    // Most comments name one type, which needs no parser.
+    if (PLAIN_TYPES.has(plain)) return BASIC_TYPE;
+    if (/^[A-Z][\w$]*$/.test(plain)) return ['name', this.named(plain), []];
     const isRest = plain.startsWith('...');
     const root = getParser('typescript').parse(`type T = ${isRest ? plain.slice(3) : plain};`)?.rootNode;
     const value = root && !root.hasError ? root.namedChild(0)?.childForFieldName('value') : null;
@@ -1245,6 +1249,12 @@ class Collector {
         const expr: Expr = ['import', module[1], 'default'];
         this.use(node, 'references-type', expr);
         return ['name', expr, []];
+      }
+      // `[kind: number, redirect?: string]`: the labels are not names of anything.
+      case 'required_parameter':
+      case 'optional_parameter': {
+        const type = node.childForFieldName('type');
+        return type ? this.visitType(type) : UNKNOWN_TYPE;
       }
       case 'array_type': return ['array', node.namedChild(0) ? this.visitType(node.namedChild(0)!) : UNKNOWN_TYPE];
       case 'tuple_type': return ['array', ['union', node.namedChildren.map(child => child ? this.visitType(child) : UNKNOWN_TYPE)]];

@@ -102,11 +102,8 @@ function walkNodeContents(node: Parser.SyntaxNode, context: Context): void {
   if (handledChildren) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child) {
-      walkNode(child, context);
-    }
+  for (const child of node.children) {
+    if (child) walkNode(child, context);
   }
 }
 
@@ -657,9 +654,9 @@ function processCallExpression(node: Parser.SyntaxNode, context: Context): void 
   } else if (functionNode.type === 'member_expression') {
     const property = functionNode.childForFieldName('property');
     const receiver = functionNode.childForFieldName('object');
-    const currentClass = context.currentScope.find(scope =>
-      context.symbols.some(s => s.id === `${context.filePath}::${scope}` && s.kind === 'class'));
-    if (!property || !receiver || nodeText(receiver, context) !== 'this' || !currentClass) {
+    const currentClass = property && receiver && nodeText(receiver, context) === 'this' ? context.currentScope.find(scope =>
+      context.symbols.some(s => s.id === `${context.filePath}::${scope}` && s.kind === 'class')) : undefined;
+    if (!property || !currentClass) {
       context.unresolvedCalls.push({ fromFile: context.filePath, callee: nodeText(functionNode, context), reason: 'unresolvable-receiver' });
       return;
     }
@@ -689,11 +686,12 @@ function processCallExpression(node: Parser.SyntaxNode, context: Context): void 
 }
 
 function hasUnmodeledParameter(node: Parser.SyntaxNode, name: string, context: Context): boolean {
+  const named = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
   let parent = node.parent;
   while (parent && parent.type !== 'program') {
     if (['function_declaration', 'generator_function_declaration', 'function_expression', 'arrow_function', 'method_definition'].includes(parent.type)) {
       const params = parent.childForFieldName('parameters');
-      if (params && new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(nodeText(params, context))) return true;
+      if (params && named.test(nodeText(params, context))) return true;
     }
     parent = parent.parent;
   }

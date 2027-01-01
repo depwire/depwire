@@ -13,7 +13,10 @@ type Value =
   | { kind: 'signature'; file: string; returns: Type | null; parameters: Type[] }
   | { kind: 'basic' };                   // has no members from this project
 
-const MAX_DEPTH = 60;
+/** How many steps one value is followed for. Each step takes several calls on the stack. */
+const MAX_DEPTH = 200;
+/** How often a circle is followed again until nothing new is found. */
+const MAX_ROUNDS = 8;
 const MAX_POSSIBLE_USES = 20;
 const LIST_TYPES = new Set(['Array', 'ReadonlyArray', 'Set', 'ReadonlySet', 'Iterable', 'IterableIterator', 'AsyncIterable',
   'Generator', 'AsyncGenerator', 'Iterator', 'AsyncIterableIterator', 'ArrayIterator', 'ArrayLike']);
@@ -43,12 +46,20 @@ class Resolver {
   private readonly symbols = new Map<string, SymbolNode>();
   private readonly values = new WeakMap<object, Value[]>();
   private readonly types = new WeakMap<object, Value[]>();
-  private readonly active = new Set<object>();
+  private readonly settled = new WeakMap<object, Value[]>();
+  private readonly lazy = new WeakMap<object, Value>();
+  /** What is being followed now, with its depth. */
+  private readonly active = new Map<object, number>();
+  /** What the last round found for everything in an open circle. */
+  private readonly rounds = new Map<object, Value[]>();
+  /** Answers that wait for an open circle: kept for this round only, until the circle is closed. */
+  private readonly waiting = new Map<object, { result: Value[]; circle: number; cache: WeakMap<object, Value[]> }>();
+  private readonly activeTargets = new Set<unknown>();
   private readonly derived = new Map<Declaration, Place[]>();
   private readonly possible = new Map<string, Array<{ source: string; line: number }>>();
-  private depth = 0;
-  /** Set when an answer was cut short by a cycle, so that a partial answer is not kept. */
-  private cut = 0;
+  /** The depth where the outermost circle begins that the current answer is part of. */
+  private circle = Infinity;
+  private changed = false;
 
   constructor(private readonly files: ParsedFile[]) {
     for (const file of files) {
@@ -184,6 +195,21 @@ class Resolver {
 
   /** The symbols a use refers to, or undefined when it cannot be followed. */
   private targets(file: string, expr: Expr): Set<string> | undefined {
+    // `const { get } = api; api.get = get;` leads back to itself.
+    return this.once(expr, () => this.findTargets(file, expr), () => new Set());
+  }
+
+  private once<T>(key: unknown, follow: () => T, again: () => T): T {
+    if (this.activeTargets.has(key)) return again();
+    this.activeTargets.add(key);
+    try {
+      return follow();
+    } finally {
+      this.activeTargets.delete(key);
+    }
+  }
+
+  private findTargets(file: string, expr: Expr): Set<string> | undefined {
     const usage = this.usage.get(file)!;
     if (expr[0] === 'local') {
       const binding = usage.bindings[expr[1]];
@@ -251,13 +277,15 @@ class Resolver {
   }
 
   /** Whether a value is known to come from outside the project, so its members are not ours. */
-  private isOutside(file: string, expr: Expr): boolean {
+  private isOutside(file: string, expr: Expr, seen = new Set<Expr>()): boolean {
+    if (seen.has(expr)) return false;
+    seen.add(expr);
     switch (expr[0]) {
       case 'external': case 'basic': return true;
       case 'global': return !this.usage.get(file)?.script || !this.scriptHas(expr[1]);
       case 'local': {
         const binding = this.usage.get(file)!.bindings[expr[1]];
-        return !!binding.value && !binding.type && this.isOutside(file, binding.value);
+        return !!binding.value && !binding.type && this.isOutside(file, binding.value, seen);
       }
       case 'array': return true;
       default: return false;
@@ -297,6 +325,10 @@ class Resolver {
   }
 
   private exportTargets(file: string, name: string): Set<string> {
+    return this.once(`${file}\n${name}`, () => this.findExportTargets(file, name), () => new Set());
+  }
+
+  private findExportTargets(file: string, name: string): Set<string> {
     const result = new Set<string>();
     const found = this.exportOf(file, name);
     for (const item of found) for (const id of this.ownSymbols(item.file, item.expr)) result.add(id);
@@ -326,22 +358,75 @@ class Resolver {
 
   // ── Values ───────────────────────────────────────────────
 
+  /**
+   * Follows something once. Code can lead back to itself: functions that call each other, or a
+   * name set from its own member. Then the whole circle is followed again with what the last
+   * round found, until a round finds nothing new, and only then are its answers kept.
+   */
   private guarded(cache: WeakMap<object, Value[]>, key: object, compute: () => Value[]): Value[] {
     const known = cache.get(key);
     if (known) return known;
-    if (this.active.has(key) || this.depth > MAX_DEPTH) { this.cut++; return []; }
-    const before = this.cut;
-    this.active.add(key);
-    this.depth++;
-    try {
-      const result = unique(compute());
-      if (this.cut === before || this.depth === 1) cache.set(key, result);
-      return result;
-    } finally {
-      this.depth--;
-      this.active.delete(key);
-      if (this.depth === 0) this.cut = 0;
+    const open = this.active.get(key);
+    if (open !== undefined) {
+      this.circle = Math.min(this.circle, open);
+      return this.rounds.get(key) ?? [];
     }
+    const waiting = this.waiting.get(key);
+    if (waiting) {
+      this.circle = Math.min(this.circle, waiting.circle);
+      return waiting.result;
+    }
+    const depth = this.active.size;
+    if (depth >= MAX_DEPTH) return [];
+    const outer = this.circle;
+    const outerChanged = this.changed;
+    const firstWaiting = this.waiting.size;
+    this.active.set(key, depth);
+    try {
+      for (let round = 1; ; round++) {
+        this.circle = Infinity;
+        this.changed = false;
+        const result = unique(compute());
+        const isMember = this.circle < Infinity;
+        if (isMember) {
+          if (!sameValues(this.rounds.get(key) ?? [], result)) this.changed = true;
+          this.rounds.set(key, result);
+        }
+        if (this.circle < depth) {
+          this.waiting.set(key, { result, circle: this.circle, cache });
+          this.changed ||= outerChanged;
+          this.circle = Math.min(outer, this.circle);
+          return result;
+        }
+        const isDone = !this.changed || round === MAX_ROUNDS;
+        for (const [member, answer] of isMember ? [...this.waiting].slice(firstWaiting) : []) {
+          this.waiting.delete(member);
+          if (!isDone) continue;
+          answer.cache.set(member, answer.result);
+          this.rounds.delete(member);
+        }
+        if (!isDone) continue;
+        cache.set(key, result);
+        this.rounds.delete(key);
+        this.changed = outerChanged;
+        this.circle = outer;
+        return result;
+      }
+    } finally {
+      this.active.delete(key);
+    }
+  }
+
+  /** A value whose items are followed only when asked for. One source gives one value. */
+  private later(key: object, kind: 'list' | 'map' | 'promise', items: () => Value[]): Value {
+    return this.same(key, { kind, items });
+  }
+
+  private same(key: object, value: Value): Value {
+    const known = this.lazy.get(key);
+    if (known) return known;
+    this.lazy.set(key, value);
+    return value;
   }
 
   private value(file: string, expr: Expr): Value[] {
@@ -379,7 +464,7 @@ class Resolver {
         ? [{ kind: 'instance' as const, of: value.of }] : []);
       case 'await': return this.value(file, expr[1]).flatMap(value => value.kind === 'promise' ? value.items() : [value]);
       case 'element': return this.value(file, expr[1]).flatMap(value => this.items(value));
-      case 'array': return [{ kind: 'list', items: () => expr[1].flatMap(item => this.value(file, item)) }];
+      case 'array': return [this.later(expr, 'list', () => expr[1].flatMap(item => this.value(file, item)))];
       case 'this': {
         const place = this.place(file, expr[1]);
         return [{ kind: place.declaration.kind === 'object' ? 'static' : 'instance', of: place }];
@@ -449,7 +534,8 @@ class Resolver {
     const declared = declaration.returns ? this.type(file, declaration.returns) : [];
     if (declared.length) return declared;
     const values = () => (declaration.results ?? []).flatMap(expr => this.value(file, expr));
-    if (declaration.async) return [{ kind: 'promise', items: () => values().flatMap(value => value.kind === 'promise' ? value.items() : [value]) }];
+    if (declaration.async) return [this.later(declaration, 'promise', () => this.guarded(this.settled, declaration,
+      () => values().flatMap(value => value.kind === 'promise' ? value.items() : [value])))];
     return declaration.generator ? [] : values();
   }
 
@@ -463,13 +549,15 @@ class Resolver {
           if (ONE_ITEM.has(method)) return object.items();
         } else if (object.kind === 'map') {
           if (method === 'get') return object.items();
-          if (method === 'values') return [{ kind: 'list', items: object.items }];
+          if (method === 'values') return [this.later(object, 'list', object.items)];
         } else if (object.kind === 'promise') {
           if (method === 'catch' || method === 'finally') return [object];
         } else if (object.kind === 'basic') return [object];
         return [];
       });
-      if (builtin.length) return builtin;
+      // `let item = this; item = item.parent` can be null too, which says nothing about the rest.
+      const isOnlyBasic = builtin.every(value => value.kind === 'basic') && objects.some(object => object.kind !== 'basic');
+      if (builtin.length && !isOnlyBasic) return builtin;
       if (callee[1][0] === 'global' && callee[1][1] === 'Object' && method === 'values') return [];
     }
     return this.value(file, callee).flatMap((value): Value[] => {
@@ -489,31 +577,31 @@ class Resolver {
   private computeType(file: string, type: Type): Value[] {
     switch (type[0]) {
       case 'basic': return [{ kind: 'basic' }];
-      case 'array': return [{ kind: 'list', items: () => this.type(file, type[1]) }];
+      case 'array': return [this.later(type, 'list', () => this.type(file, type[1]))];
       case 'union': {
         const values = type[1].flatMap(item => this.type(file, item));
         const members = values.filter(value => value.kind !== 'basic');
         return members.length ? members : values;
       }
       case 'shape': return [{ kind: 'instance', of: this.place(file, type[1]) }];
-      case 'function': return [{ kind: 'signature', file, returns: type[1], parameters: type[2] }];
+      case 'function': return [this.same(type, { kind: 'signature', file, returns: type[1], parameters: type[2] })];
       case 'valueOf': return this.value(file, type[1]);
       case 'field': {
         const objects = this.type(file, type[1]);
         return type[2] === '[]' ? objects.flatMap(value => this.items(value)) : this.memberValue(objects, type[2]);
       }
       case 'argument': return this.argumentTypes(file, type[1], type[2]);
-      case 'name': return this.namedType(file, type[1], type[2]);
+      case 'name': return this.namedType(file, type, type[1], type[2]);
       default: return [];
     }
   }
 
-  private namedType(file: string, name: Expr, parameters: Type[]): Value[] {
+  private namedType(file: string, type: Type, name: Expr, parameters: Type[]): Value[] {
     if (name[0] === 'global') {
       const text = name[1];
-      if (LIST_TYPES.has(text)) return [{ kind: 'list', items: () => parameters[0] ? this.type(file, parameters[0]) : [] }];
-      if (MAP_TYPES.has(text)) return [{ kind: 'map', items: () => parameters[1] ? this.type(file, parameters[1]) : [] }];
-      if (text === 'Promise' || text === 'PromiseLike') return [{ kind: 'promise', items: () => parameters[0] ? this.type(file, parameters[0]) : [] }];
+      if (LIST_TYPES.has(text)) return [this.later(type, 'list', () => parameters[0] ? this.type(file, parameters[0]) : [])];
+      if (MAP_TYPES.has(text)) return [this.later(type, 'map', () => parameters[1] ? this.type(file, parameters[1]) : [])];
+      if (text === 'Promise' || text === 'PromiseLike') return [this.later(type, 'promise', () => parameters[0] ? this.type(file, parameters[0]) : [])];
       if (SAME_TYPES.has(text) && parameters[0]) {
         const values = this.type(file, parameters[0]);
         return text === 'Awaited' ? values.flatMap(value => value.kind === 'promise' ? value.items() : [value]) : values;
@@ -598,12 +686,27 @@ function unique(values: Value[]): Value[] {
   if (values.length < 2) return values;
   const seen = new Set<unknown>();
   return values.filter(value => {
-    const key = value.kind === 'instance' || value.kind === 'static' ? value.of.declaration : value.kind === 'module' ? value.file : value.kind === 'basic' ? 'basic' : value;
-    const own = value.kind === 'static' ? `static${id(key)}` : key;
+    const own = identity(value);
     if (seen.has(own)) return false;
     seen.add(own);
     return true;
   });
+}
+
+function identity(value: Value): unknown {
+  switch (value.kind) {
+    case 'instance': return value.of.declaration;
+    case 'static': return `static${id(value.of.declaration)}`;
+    case 'module': return value.file;
+    case 'basic': return 'basic';
+    default: return value;
+  }
+}
+
+function sameValues(a: Value[], b: Value[]): boolean {
+  if (a.length !== b.length) return false;
+  const known = new Set(a.map(identity));
+  return b.every(value => known.has(identity(value)));
 }
 
 const ids = new WeakMap<object, number>();

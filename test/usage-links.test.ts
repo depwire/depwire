@@ -80,6 +80,15 @@ describe('uses that must not become links', () => {
     expect(links).not.toContain('main.ts::go -> main.ts::run');
   });
 
+  it('does not take the label of a tuple for a name', async () => {
+    const { links } = await read({
+      'b.ts': 'export function redirect() { return 1; }\nexport interface Kind { a: number }',
+      'a.ts': "import { redirect, type Kind } from './b';\nexport const go = () => redirect();\nexport type Outcome = [kind: Kind, redirect?: string, ...redirect: string[]];",
+    });
+    expect(links).toContain('a.ts::Outcome -> b.ts::Kind');
+    expect(links).not.toContain('a.ts::Outcome -> b.ts::redirect');
+  });
+
   it('does not take setting a function on an object for a use of it', async () => {
     const { links } = await read({ 'app.js': 'const app = {};\napp.start = function start() { return 1; };' });
     expect(links).not.toContain('app.js::__file__ -> app.js::app.start');
@@ -138,4 +147,47 @@ describe('possible uses', () => {
     expect(names).not.toContain('run');
     expect(names).toContain('idle');
   });
+});
+
+describe('code that leads back to itself', () => {
+  it('reads a name that is set from its own member', async () => {
+    const { links } = await read({
+      'mock.js': 'function withMock(api, run) {\n  const { get, post } = api;\n  run();\n  api.get = get;\n  api.post = post;\n}\nmodule.exports = { withMock };',
+      'main.js': "const { withMock } = require('./mock');\nfunction go() { withMock({}, () => 1); }\nmodule.exports = { go };",
+    });
+    expect(links).toContain('main.js::go -> mock.js::withMock');
+  });
+
+  it('reads files that export each other, and names that are set from each other', async () => {
+    const { links } = await read({
+      'a.js': "module.exports = require('./b');\n",
+      'b.js': "module.exports = require('./a');\n",
+      'main.js': "const a = require('./a');\nfunction go() { a.run(); }\nlet x = y; var y = x;\nfunction stop() { x.run(); go(); }\nmodule.exports = { stop };",
+    });
+    expect(links).toContain('main.js::stop -> main.js::go');
+  });
+
+  it('follows a name that goes up from parent to parent until there is none', async () => {
+    const { links } = await read({ 'main.js': 'class Help { show() { return 1; } }\nclass Command {\n  constructor() { this.parent = null; }\n  add(other) { other.parent = this; }\n  createHelp() { return new Help(); }\n  go() { let command = this; do { command.createHelp().show(); command = command.parent; } while (command); }\n}\nmodule.exports = { Command };' });
+    expect(links).toContain('main.js::Command.go -> main.js::Help.show');
+  });
+
+  it('follows the answer of an async function that calls itself', async () => {
+    const { links } = await read({ 'main.ts': `${ENGINE}async function find(n: number) { if (n) return find(n - 1); return new Engine(); }\nexport async function go() { (await find(2)).run(); }` });
+    expect(links).toContain('main.ts::go -> main.ts::Engine.run');
+  });
+
+  it('follows functions that call each other, from every one of them', async () => {
+    const count = 30;
+    const functions = Array.from({ length: count }, (_, i) => `function f${i}(x: number) { if (x === 1) return f${(i + 1) % count}(x); if (x === 2) return f${(i + 2) % count}(x); if (x === 3) return f${(i * 7 + 3) % count}(x); ${i === 17 ? 'return new Engine();' : 'return f0(x);'} }`);
+    const users = Array.from({ length: count }, (_, i) => `export function use${i}() { f${i}(0).run(); }`);
+    const { links } = await read({ 'main.ts': ENGINE + [...functions, ...users].join('\n') });
+    for (let i = 0; i < count; i++) expect(links).toContain(`main.ts::use${i} -> main.ts::Engine.run`);
+  }, 10_000);
+
+  it('reads a very long chain of calls', async () => {
+    const functions = Array.from({ length: 3000 }, (_, i) => `function f${i}() { return f${i + 1}(); }`);
+    const { links } = await read({ 'main.ts': `${ENGINE}${functions.join('\n')}\nfunction f3000() { return new Engine(); }\nexport function far() { f0().run(); }\nexport function near() { f2950().run(); }` });
+    expect(links).toContain('main.ts::near -> main.ts::Engine.run');
+  }, 20_000);
 });
