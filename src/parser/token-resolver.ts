@@ -585,10 +585,15 @@ class Resolver {
     const seen = this.spacesSeen(file);
     const found = plain.filter(symbol => seen.has(this.spaceOf(symbol.filePath, symbol.startLine)));
     if (found.length) return this.closest(file, found);
-    for (const item of [...this.facts.get(file)!.imports, ...this.globals!]) if (item.all && item.path.length && this.classes.has(item.path.at(-1)!)) { const inner = this.staticMembers(file, item.path, name); if (inner.length) return inner; }
+    for (const item of [...this.facts.get(file)!.imports, ...this.globalsFor(file)]) if (item.all && item.path.length && this.classes.has(item.path.at(-1)!)) { const inner = this.staticMembers(file, item.path, name); if (inner.length) return inner; }
     return [];
   }
-  private globals: ImportedName[] | undefined;
+  /** What a project file (.csproj) imports is for the files in its folder. */
+  private globalsFor(file: string): ImportedName[] {
+    this.globals ??= [...this.facts].flatMap(([path, facts]) => facts.imports.filter(item => item.global).map(item => ({ item, folder: path.endsWith('.csproj') ? path.slice(0, path.lastIndexOf('/') + 1) : '' })));
+    return this.globals.filter(({ folder }) => file.startsWith(folder)).map(({ item }) => item);
+  }
+  private globals: Array<{ item: ImportedName; folder: string }> | undefined;
 
   /** A class in one of the classes around the place, or in a parent of those. */
   private findInClasses(file: string, name: string, all: SymbolNode[]): SymbolNode[] {
@@ -723,9 +728,8 @@ class Resolver {
     const around = this.spacesAround(file);
     const known = this.seenFrom.get(`${file}\n${around[0]}`);
     if (known) return known;
-    this.globals ??= [...this.facts.values()].flatMap(facts => facts.imports.filter(item => item.global));
     const result = new Set(around);
-    for (const item of [...this.facts.get(file)!.imports, ...this.globals]) if (item.all) for (const space of around) result.add([...space ? [space] : [], ...item.path].join('.'));
+    for (const item of [...this.facts.get(file)!.imports, ...this.globalsFor(file)]) if (item.all) for (const space of around) result.add([...space ? [space] : [], ...item.path].join('.'));
     this.seenFrom.set(`${file}\n${around[0]}`, result);
     return result;
   }
@@ -1453,6 +1457,10 @@ class Resolver {
 
   /** The macro makes the body of `TEST_F(Fixture, Name) {...}` a function of that class, or of one that extends it. */
   private isInFixture(file: string, inside: string, name: string): boolean {
+    if (!this.fixtures.has(inside)) return false;
+    // Only a function outside the class can be taken for the one in it.
+    const other = this.find(file, name);
+    if (other !== 'outside' && other.length && !other.some(symbol => symbol.kind === 'function')) return false;
     for (const fixture of this.fixtures.get(inside) ?? []) {
       const found = this.find(file, fixture);
       const classes = found === 'outside' ? [] : found.flatMap(symbol => this.classOfSymbol.get(symbol.id) ?? []);
@@ -1470,7 +1478,7 @@ class Resolver {
         if ((!this.isConstructor(known, name) && this.membersOf(known, name, this.isOnClass(inside)).length) || this.fieldsOf(known, name).length) return this.memberValue(file, { kind: this.isOnClass(inside) ? 'class' : 'object', of: known }, name);
       }
     }
-    if (inside && this.isInFixture(file, inside, name)) return [];
+    if (this.fixtures.size && this.isInFixture(file, inside ?? this.place.source, name)) return [];
     if (this.is('cpp') && name === 'std') return [{ kind: 'outside' }];
     const found = this.find(file, name);
     if (found === 'outside') return [{ kind: 'outside' }];
@@ -1707,7 +1715,7 @@ class Resolver {
           if (this.fieldsOf(known, name).length) return result;
         }
       }
-      if (chain[2] && this.isInFixture(file, chain[2], name)) return undefined;
+      if (this.fixtures.size && this.isInFixture(file, chain[2] ?? this.place.source, name)) return undefined;
       const found = this.find(file, name);
       if (found === 'outside') return result;
       const usable = this.is('kotlin') && isCalled && found.some(symbol => this.isAdded(symbol)) ? this.fittingHere(found, chain[2] ?? this.place.source, size, (chain[3] ?? []).flatMap(block => this.value(file, block)).flatMap(value => value.kind === 'object' ? [value.of] : [])) : found;
