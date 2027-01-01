@@ -25,6 +25,7 @@ import { finalizeTypeReferences, resolveReExportChains } from './reexport-chains
 import { resolveSuperCalls } from './super-calls.js';
 import { resolveNamespaceCalls } from './namespace-calls.js';
 import { resolveUsage } from './usage-resolver.js';
+import { rememberLookups } from './file-lookup.js';
 import { validateParsedEdgeTargets } from './edge-validation.js';
 import { finalizeReExportLoads } from './reexport-emit.js';
 import { assertSupportedGraphFormat, GRAPH_FORMAT_VERSION } from '../graph/serializer.js';
@@ -69,6 +70,13 @@ function shouldParseFile(fullPath: string): boolean {
 }
 
 export async function parseProject(
+  projectRoot: string,
+  options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean }
+): Promise<ParseProjectResult> {
+  return rememberLookups(() => readProject(projectRoot, options));
+}
+
+async function readProject(
   projectRoot: string,
   options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean }
 ): Promise<ParseProjectResult> {

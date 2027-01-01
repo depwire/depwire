@@ -60,9 +60,9 @@
     "repeatedSymbols": []
   },
   "python": {
-    "missingLinks": ["go -> run", "main -> go", "main -> imported", "main -> passed", "main -> stored"],
+    "missingLinks": [],
     "wrongLinks": [],
-    "wrongHighDeadCode": ["__init__", "go", "run"],
+    "wrongHighDeadCode": [],
     "repeatedSymbols": []
   },
   "r": {
