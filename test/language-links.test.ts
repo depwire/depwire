@@ -1,0 +1,200 @@
+/**
+ * Links that need a type, an import, a return value or a rule of the language to be followed,
+ * in the languages without a type checker in Depwire.
+ *
+ * `a -> b` has to be a link, `!a -> b` must not be one, `?b` is listed as possibly used,
+ * and `-b` is used by nothing.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { analyzeDeadCode } from '../src/dead-code/index.js';
+import { buildGraph } from '../src/graph/index.js';
+import { parseProject } from '../src/parser/index.js';
+import type { TokenFacts } from '../src/parser/token-model.js';
+import { resolveTokens } from '../src/parser/token-resolver.js';
+import type { ParsedFile, SymbolNode } from '../src/parser/types.js';
+
+const roots: string[] = [];
+afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
+
+type Case = [what: string, files: Record<string, string> | string, expected: string[]];
+const MAIN: Record<string, string> = { c: 'main.c', cpp: 'main.cpp', csharp: 'Main.cs', dart: 'main.dart', go: 'main.go', java: 'Main.java', kotlin: 'Main.kt', mojo: 'main.mojo', php: 'main.php', r: 'main.R', ruby: 'main.rb', rust: 'main.rs', swift: 'main.swift' };
+
+const CASES: Record<string, Case[]> = {
+  c: [
+    ['a function kept in a struct', 'static int run(int a) { return a; }\nstruct ops { int (*call)(int); };\nstatic struct ops table = { .call = run };\nint main(void) { return table.call(1); }', ['?main', '__file__ -> run']],
+    ['a function passed as a value', 'static int run(int a) { return a; }\nint apply(int (*f)(int)) { return f(1); }\nint main(void) { return apply(run); }', ['main -> run', 'main -> apply']],
+    ['a function in the value of a macro', 'static int run(int a) { return a; }\n#define RUN(x) run(x)\nint main(void) { return RUN(1); }', ['RUN -> run', 'main -> RUN']],
+    ['a static function of another file is another function', { 'a.c': 'static int run(void) { return 1; }\nint a(void) { return run(); }', 'b.c': 'static int run(void) { return 2; }\nint b(void) { return run(); }' }, ['a.c::a -> a.c::run', 'b.c::b -> b.c::run', '!a.c::a -> b.c::run']],
+    ['a comment and a text are no uses', 'static int run(void) { return 1; }\n/* run() */\nint main(void) { return puts("run()"); }', ['-run']],
+  ],
+  cpp: [
+    ['a method through a pointer', 'class Engine { public: int run() { return 1; } };\nint main() { Engine* e = new Engine(); return e->run(); }', ['main -> Engine.run']],
+    ['a method through a smart pointer', '#include <memory>\nclass Engine { public: int run() { return 1; } };\nint go(std::unique_ptr<Engine> e) { return e->run(); }', ['go -> Engine.run']],
+    ['a field of a field', 'class Engine { public: int run() { return 1; } };\nclass Car { public: Engine engine; };\nint go(Car& c) { return c.engine.run(); }', ['go -> Engine.run']],
+    ['the same method of two classes', 'class A { public: int run() { return 1; } };\nclass B { public: int run() { return 2; } };\nint go(B& b) { return b.run(); }', ['go -> B.run', '!go -> A.run']],
+  ],
+  csharp: [
+    ['a method through a field', 'class Engine { public int Run() => 1; }\nclass Car { private readonly Engine engine = new Engine(); public int Go() => engine.Run(); }', ['Car.Go -> Engine.Run']],
+    ['var and a return value', 'class Engine { public int Run() => 1; }\nclass Car { static Engine Make() => new Engine(); int Go() { var e = Make(); return e.Run(); } }', ['Car.Go -> Engine.Run', 'Car.Go -> Car.Make']],
+    ['an extension method', 'static class Texts { public static string Shout(this string s) => s; }\nclass Car { string Go(string a) => a.Shout(); }', ['Car.Go -> Texts.Shout']],
+    ['an attribute', 'class MarkAttribute : System.Attribute { }\n[Mark] class Car { }', ['Car -> MarkAttribute']],
+    ['an item of a list', 'using System.Collections.Generic;\nclass Engine { public int Run() => 1; }\nclass Car { void Go(List<Engine> all) { foreach (var e in all) e.Run(); } }', ['Car.Go -> Engine.Run']],
+    ['a method given to an event', 'class Car { event System.Action Done; void Stop() { } void Go() { Done += Stop; } }', ['Car.Go -> Car.Stop']],
+    ['two classes with one name in two namespaces', { 'A.cs': 'namespace A { public class Engine { public int Run() => 1; } }', 'B.cs': 'namespace B { public class Engine { public int Run() => 2; } }', 'Main.cs': 'using B;\nclass Car { int Go(Engine e) => e.Run(); }' }, ['Main.cs::Car.Go -> B.cs::Engine.Run', '!Main.cs::Car.Go -> A.cs::Engine.Run']],
+  ],
+  dart: [
+    ['a method through a field', 'class Engine { int run() => 1; }\nclass Car { final Engine engine = Engine(); int go() => engine.run(); }', ['Car.go -> Engine.run']],
+    ['a cascade', 'class Engine { void run() {} void stop() {} }\nvoid main() { Engine()..run()..stop(); }', ['main -> Engine.run', 'main -> Engine.stop']],
+    ['an extension', 'extension Loud on String { String shout() => this; }\nvoid main() { print("a".shout()); }', ['main -> Loud.shout']],
+    ['a named constructor', 'class Engine { Engine.fast(); int run() => 1; }\nvoid main() { Engine.fast().run(); }', ['main -> Engine.run']],
+  ],
+  go: [
+    ['a method through a field', 'package main\ntype Engine struct{}\nfunc (e *Engine) Run() int { return 1 }\ntype Car struct{ engine *Engine }\nfunc (c *Car) Go() int { return c.engine.Run() }\nfunc main() { (&Car{}).Go() }', ['Car.Go -> Engine.Run', 'main -> Car.Go']],
+    ['an embedded type', 'package main\ntype Engine struct{}\nfunc (e Engine) Run() int { return 1 }\ntype Car struct{ Engine }\nfunc main() { c := Car{}; c.Run() }', ['main -> Engine.Run']],
+    ['an interface leads to every type that fits it', 'package main\ntype Runner interface{ Run() int }\ntype Engine struct{}\nfunc (e Engine) Run() int { return 1 }\nfunc do(r Runner) int { return r.Run() }\nfunc main() { do(Engine{}) }', ['do -> Engine.Run']],
+    ['a use in a test file', { 'main.go': 'package main\nfunc helper() int { return 1 }\nfunc main() {}', 'main_test.go': 'package main\nfunc TestHelper(t *testing.T) { helper() }' }, ['?helper']],
+  ],
+  java: [
+    ['a method through a field', { 'Engine.java': 'class Engine { int run() { return 1; } }', 'Car.java': 'class Car { private final Engine engine = new Engine(); int go() { return engine.run(); } }' }, ['Car.java::Car.go -> Engine.java::Engine.run']],
+    ['a method reference', 'class Car { static int run(int a) { return a; } void go(java.util.List<Integer> all) { all.forEach(Car::run); } }', ['Car.go -> Car.run']],
+    ['a method of an interface', 'interface Runner { int run(); }\nclass Engine implements Runner { public int run() { return 1; } }\nclass Car { int go(Runner r) { return r.run(); } }', ['Car.go -> Runner.run', 'Car.go -> Engine.run']],
+    ['the arguments choose the method', 'class Engine { int run(int a) { return 1; } int run(int a, int b) { return 2; } }\nclass Car { int go(Engine e) { return e.run(1); } }', ['Car.go -> Engine.run']],
+    ['a class without a name', 'interface Runner { int run(); }\nclass Car { int help() { return 1; } Runner go() { return new Runner() { public int run() { return help(); } }; } }', ['Car.go -> Runner']],
+    ['a chain of calls', 'class Engine { Engine set() { return this; } int run() { return 1; } }\nclass Car { int go() { return new Engine().set().set().run(); } }', ['Car.go -> Engine.run', 'Car.go -> Engine.set']],
+  ],
+  kotlin: [
+    ['a method through a property', 'class Engine { fun run() = 1 }\nclass Car(private val engine: Engine) { fun go() = engine.run() }', ['Car.go -> Engine.run']],
+    ['an extension function', 'class Engine\nfun Engine.run() = 1\nfun go(e: Engine) = e.run()', ['go -> run']],
+    ['a companion', 'class Engine { companion object { fun make() = Engine() }\n fun run() = 1 }\nfun go() = Engine.make().run()', ['go -> Engine.run']],
+    ['apply and it', 'class Engine { fun run() = 1\n fun stop() = 2 }\nfun go(e: Engine) { e.apply { run() }\n e.let { it.stop() } }', ['go -> Engine.run', 'go -> Engine.stop']],
+    ['a smart cast', 'class Engine { fun run() = 1 }\nfun go(a: Any) { if (a is Engine) a.run() }', ['go -> Engine.run']],
+    ['a function reference', 'fun run(a: Int) = a\nfun go(all: List<Int>) = all.map(::run)', ['go -> run']],
+  ],
+  mojo: [
+    ['a method through a field', 'struct Engine:\n    fn run(self) -> Int:\n        return 1\n\nstruct Car:\n    var engine: Engine\n    fn go(self) -> Int:\n        return self.engine.run()\n', ['Car.go -> Engine.run']],
+    ['the trait that a type has to have', 'trait Runner:\n    fn run(self) -> Int: ...\n\nstruct Engine(Runner):\n    fn run(self) -> Int:\n        return 1\n\nfn go[T: Runner](r: T) -> Int:\n    return r.run()\n', ['go -> Engine.run', 'go -> Runner']],
+    ['a name that the package passes on', { 'pkg/__init__.mojo': 'from .engine import run as start\n', 'pkg/engine.mojo': 'fn run() -> Int:\n    return 1\n', 'main.mojo': 'from pkg import start\nfn main():\n    print(start())\n' }, ['main.mojo::main -> pkg/engine.mojo::run']],
+    ['a comptime value', 'comptime SIZE = 4\nstruct Engine:\n    fn run(self) -> Int:\n        return SIZE\n', ['Engine.run -> SIZE']],
+    ['code in an f-string', 'fn run() -> Int:\n    return 1\nfn other() -> Int:\n    return 1\nfn main():\n    print(f"{run()}", "{other()}")\n', ['main -> run', '-other']],
+  ],
+  php: [
+    ['a method through a typed property', '<?php\nclass Engine { public function run() { return 1; } }\nclass Car { public function __construct(private Engine $engine) {} public function go() { return $this->engine->run(); } }', ['Car.go -> Engine.run']],
+    ['a static call and a static property', '<?php\nclass Engine { public static $count = 0; public static function run() { return self::$count; } }\nfunction go() { return Engine::run(); }', ['go -> Engine.run', 'Engine.run -> Engine.count']],
+    ['a trait', '<?php\ntrait Runs { public function run() { return 1; } }\nclass Car { use Runs; public function go() { return $this->run(); } }', ['Car.go -> Runs.run']],
+    ['a method that is given by name', '<?php\nclass Car { public function less($a) { return $a; } public function go($all) { return array_map([$this, "less"], $all); } }', ['Car.go -> Car.less']],
+  ],
+  r: [
+    ['a function passed as a value', 'run <- function(a) a\ngo <- function(all) lapply(all, run)', ['go -> run']],
+    ['an operator of the project', '`%or%` <- function(a, b) if (is.null(a)) b else a\ngo <- function(a) a %or% 1', ['go -> %or%']],
+    ['an operator with its name in quotes', '"%or%" <- function(a, b) if (is.null(a)) b else a\ngo <- function(a) a %or% 1', ['go -> %or%']],
+    ['a replacement function', '`part<-` <- function(x, value) { x$part <- value; x }\ngo <- function(x) { part(x) <- 1; x }', ['go -> part<-']],
+    ['a comment and a text are no uses', 'run <- function() 1\n# run()\ngo <- function() "run()"', ['!go -> run']],
+  ],
+  ruby: [
+    ['a method through a variable', 'class Engine\n  def run\n    1\n  end\nend\ndef go\n  e = Engine.new\n  e.run\nend', ['go -> Engine.run']],
+    ['a class method', 'class Engine\n  def self.make\n    new\n  end\nend\ndef go\n  Engine.make\nend', ['go -> Engine.self.make']],
+    ['a module that a class takes in', 'module Runs\n  def run\n    1\n  end\nend\nclass Car\n  include Runs\n  def go\n    run\n  end\nend', ['Car.go -> Runs.run']],
+    ['a name that send is given', 'class Car\n  def run\n    1\n  end\n  def go\n    send(:run)\n  end\nend', ['?Car.run']],
+    ['a method on something unknown', 'class Engine\n  def run\n    1\n  end\nend\ndef go(e)\n  e.run\nend', ['!go -> Engine.run', '?Engine.run']],
+  ],
+  rust: [
+    ['a method through a field', 'struct Engine;\nimpl Engine { fn run(&self) -> i32 { 1 } }\nstruct Car { engine: Engine }\nimpl Car { fn go(&self) -> i32 { self.engine.run() } }', ['Car.go -> Engine.run']],
+    ['a trait', 'trait Runner { fn run(&self) -> i32; }\nstruct Engine;\nimpl Runner for Engine { fn run(&self) -> i32 { 1 } }\nfn go<T: Runner>(r: T) -> i32 { r.run() }', ['go -> Runner.run']],
+    ['a function of another module', { 'src/main.rs': 'mod engine;\nuse crate::engine::run;\nfn main() { run(); }', 'src/engine.rs': 'pub fn run() {}' }, ['src/main.rs::main -> src/engine.rs::run']],
+    ['a value of an enum', 'enum Size { Small, Large }\nfn go(s: Size) -> i32 { match s { Size::Small => 1, Size::Large => 2 } }', ['go -> Size']],
+  ],
+  swift: [
+    ['a method through a property', 'class Engine { func run() -> Int { 1 } }\nclass Car { let engine = Engine()\n func go() -> Int { engine.run() } }', ['Car.go -> Engine.run']],
+    ['a value without its type', 'enum Size { case small\n case large }\nfunc pick(_ size: Size) {}\nfunc go() { pick(.small) }\nfunc all() -> [Size] { return [.large] }', ['go -> Size.small', 'all -> Size.large']],
+    ['an extension of a type from outside', 'extension Comparable { func clamp(_ a: Self) -> Self { a } }\nfunc go(a: Double) -> Double { a.clamp(1) }', ['go -> Comparable.clamp']],
+    ['a typealias of two types', 'protocol Runs { func run() }\nclass Base { func stop() {} }\ntypealias Part = Runs & Base\nfunc go(p: Part) { p.run()\n p.stop() }', ['go -> Runs.run', 'go -> Base.stop']],
+    ['what Self also is', 'protocol Runs { func run() }\nprotocol Car {}\nextension Car where Self: Runs { func go() { run() } }', ['Car.go -> Runs.run']],
+    ['the names of arguments', 'struct Point { let left: Int\n let right: Int }\nfunc go() { print(Point(left: 1, right: 2)) }', ['go -> Point.left', 'go -> Point.right']],
+    ['a line of #if is no code', '#if os(iOS)\nfunc os() {}\n#endif\nfunc go() {}', ['-os']],
+  ],
+};
+
+/** Cases that came up in real projects, where used code was called unused. */
+const FOUND: Record<string, Case[]> = {
+  c: [
+    ['a name that a macro puts together', 'static int fs__link(int* r) { return 1; }\nstatic int fs__other(int* r) { return 2; }\n#define RUN(lc) fs__##lc(r)\nint work(int* r) { return RUN(link); }', ['?fs__link', '-fs__other']],
+    ['a name with the parameter in front', 'static int a_init(void) { return 1; }\n#define START(n) n##_init()\nint work(void) { return START(a); }', ['?a_init']],
+    ['a macro that stands in for a function in some builds', { 'loop.h': '#ifdef __linux__\nint ring_close(int fd);\n#else\n#define ring_close(fd) 0\n#endif', 'linux.c': '#include "loop.h"\nint ring_close(int fd) { return fd; }', 'fs.c': '#include "loop.h"\nint stop(int fd) { return ring_close(fd); }' }, ['fs.c::stop -> linux.c::ring_close', 'fs.c::stop -> loop.h::ring_close']],
+  ],
+  cpp: [
+    ['a constant as the size of a field', 'static const int kCount = 4;\nclass Cache {\n  int parts_[kCount];\n public:\n  int size() { return kCount; }\n};', ['Cache.size -> kCount', '!Cache.size -> Cache.kCount']],
+  ],
+  dart: [
+    ['a constructor in a part file', { 'lib.dart': "part 'tick.dart';\nvoid go() { print(_Tick(1)); }", 'tick.dart': "part of 'lib.dart';\nclass _Tick {\n  const _Tick(this.a);\n  final int a;\n}" }, ['lib.dart::go -> tick.dart::_Tick']],
+    ['a part that uses the library', { 'lib.dart': "part 'tick.dart';\nint _limit() => 1;", 'tick.dart': "part of 'lib.dart';\nint go() => _limit();" }, ['tick.dart::go -> lib.dart::_limit']],
+    ['the keys of a map', 'const _one = 1;\nconst _two = 2;\nvoid go() { print({_one: 1, _two: 2}); }', ['go -> _one', 'go -> _two']],
+  ],
+  go: [
+    ['the keys of a map, and not the fields of a struct', 'package main\nconst one = 1\nconst two = 2\nconst name = 3\ntype Names map[int]string\ntype User struct{ name string }\nfunc a() map[int]string { return map[int]string{one: "a"} }\nfunc b() Names { return Names{two: "b"} }\nfunc c() User { return User{name: "c"} }', ['a -> one', 'b -> two', '!c -> name', '-name']],
+  ],
+  java: [
+    ['a constant of an interface that holds a lambda', 'public interface Con {\n  Con NOP = t -> { };\n  static Con nop() { return NOP; }\n  void accept(int t);\n}', ['Con.nop -> Con.NOP']],
+  ],
+  mojo: [
+    ['the keys of a map', 'alias ONE = 1\nfn go():\n    var d = {ONE: 1}\n', ['go -> ONE']],
+  ],
+  rust: [
+    ['a list that is written out', 'struct Set { all: Vec<i32> }\nimpl Set {\n  fn one(&self) -> i32 { 1 }\n  fn go(&self) -> bool { for s in [self, self].iter().cloned() { s.one(); } [1, 2].iter().any(|a| *a > 1) }\n}', ['Set.go -> Set.one']],
+    ['a program that does not start in src', { 'Cargo.toml': '[package]\nname = "rg"\n[[bin]]\nname = "rg"\npath = "crates/core/begin.rs"', 'crates/core/begin.rs': 'mod flags;\nfn main() { flags::go(); }', 'crates/core/flags/mod.rs': 'mod low;\npub fn go() -> i32 { crate::flags::low::raw() }', 'crates/core/flags/low.rs': 'pub(super) fn raw() -> i32 { 1 }' }, ['crates/core/flags/mod.rs::go -> crates/core/flags/low.rs::raw', 'crates/core/begin.rs::main -> crates/core/flags/mod.rs::go']],
+    ['a function passed on under another name', { 'src/main.rs': 'mod flags;\nfn main() { flags::build(); }', 'src/flags/mod.rs': 'pub(crate) use crate::flags::{\n  bash::make as build,\n};\nmod bash;', 'src/flags/bash.rs': 'pub(crate) fn make() {}' }, ['src/main.rs::main -> src/flags/bash.rs::make']],
+    ['a name inside the text of a macro', 'const LIMIT: i32 = 1;\nconst WIDTH: usize = 2;\nfn id() {}\nfn go() { println!("{LIMIT} {0:>WIDTH$} {{id}}", 1); let _ = "/users/{id}"; }', ['go -> LIMIT', 'go -> WIDTH', '-id']],
+  ],
+  swift: [
+    ['the keys of a map', 'struct A {\n  private let host = "a"\n  func go() -> Int { [host: 1].count }\n}', ['A.go -> A.host']],
+    ['code inside a raw text', 'private let sep = ","\nprivate let other = ","\nprivate let last = ","\nfunc go() -> String { #"a "b" \\#(sep)"# }\nfunc more() -> String { #"""\n  it\'s "" \\#(other)\n  """# + last }', ['go -> sep', 'more -> other', 'more -> last']],
+    ['a test that the library runs', '@Suite(.tags(.x), .serialized)\n@MainActor\nstruct CheckTests {\n  @Test(\n    "long name",\n    arguments: [1, 2]\n  )\n  func check(_ a: Int) {}\n}', ['?CheckTests', '?CheckTests.check']],
+  ],
+};
+
+async function read(files: Record<string, string>) {
+  const root = mkdtempSync(join(tmpdir(), 'language-links-'));
+  roots.push(root);
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), content);
+  }
+  const graph = buildGraph(await parseProject(root, { useCache: false }), root);
+  const isOne = Object.keys(files).length === 1;
+  const short = (id: string) => isOne ? id.slice(id.indexOf('::') + 2) : id;
+  const possible = graph.filterNodes((_id, node) => node.metadata?.possibleUses || node.possibleUses).map(short);
+  const dead = analyzeDeadCode(graph, root, { includeLowConfidence: true }).symbols.filter(symbol => symbol.confidence !== 'low').map(symbol => symbol.name);
+  return { links: graph.edges().map(edge => `${short(graph.source(edge))} -> ${short(graph.target(edge))}`), possible, dead };
+}
+
+describe.each([...Object.entries(CASES), ...Object.entries(FOUND)])('links in %s', (language, cases) => {
+  it.each(cases)('%s', async (_what, files, expected) => {
+    const { links, possible, dead } = await read(typeof files === 'string' ? { [MAIN[language]]: files } : files);
+    const found = expected.map(item => {
+      if (item[0] === '!') return links.includes(item.slice(1)) ? item.slice(1) : item;
+      if (item[0] === '?') return possible.some(id => id === item.slice(1) || id.endsWith(`::${item.slice(1)}`)) ? item : `not possible: ${item.slice(1)}`;
+      if (item[0] === '-') return dead.includes(item.slice(1)) && !possible.includes(item.slice(1)) ? item : `used: ${item.slice(1)}`;
+      return links.includes(item) ? item : `missing: ${item}`;
+    });
+    expect(found, `links: ${links.join(', ')}; possible: ${possible.join(', ')}; dead: ${dead.join(', ')}`).toEqual(expected);
+  });
+});
+
+it('functions that share a name can be used from outside when one of them can', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'language-links-'));
+  roots.push(root);
+  writeFileSync(join(root, 'A.java'), 'public class A {\n  static String[] frames(String text) { return null; }\n  public static String[] frames(Throwable t) { return frames("x"); }\n}');
+  const graph = buildGraph(await parseProject(root, { useCache: false }), root);
+  expect(graph.getNodeAttribute('A.java::A.frames', 'exported')).toBe(true);
+});
+
+it('one value that can\'t be followed does not stop the others', () => {
+  const symbol = (name: string): SymbolNode => ({ id: `a.rs::${name}`, name, kind: 'function', filePath: 'a.rs', startLine: 1, endLine: 1, exported: false });
+  const uses = [['a.rs::go', 1, ['member', ['typed', null], 'run'], true], ['a.rs::go', 1, ['name', 'help'], true]] as unknown as TokenFacts['uses'];
+  const file: ParsedFile = { filePath: 'a.rs', symbols: [symbol('go'), symbol('run'), symbol('help')], edges: [], tokens: { language: 'rust', imports: [], packages: [], classes: {}, results: {}, extensions: [], open: [], uses } };
+  expect(resolveTokens([file], tmpdir())).toMatchObject({ added: 1, failed: 1 });
+  expect(file.edges.map(edge => edge.target)).toEqual(['a.rs::help']);
+  expect(file.symbols[1].metadata?.possibleUses).toBe(1);
+});

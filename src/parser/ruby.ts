@@ -16,6 +16,8 @@ interface Context {
   currentModule: string | null;
   imports: Map<string, string>;
   isGemfile: boolean;
+  /** Inside `class << self`. */
+  isSingleton: boolean;
 }
 
 export function parseRubyFile(
@@ -42,6 +44,7 @@ export function parseRubyFile(
     currentModule: null,
     imports: new Map(),
     isGemfile: false,
+    isSingleton: false,
   };
 
   walkNode(tree.rootNode, context);
@@ -58,8 +61,7 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
 
   if (handled) return;
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -77,6 +79,13 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
     case 'method':
       processMethodDeclaration(node, context);
       return true;
+    case 'singleton_class': {
+      const old = context.isSingleton;
+      context.isSingleton = true;
+      for (const child of node.children) if (child) walkNode(child, context);
+      context.isSingleton = old;
+      return true;
+    }
     case 'singleton_method':
       processSingletonMethod(node, context);
       return true;
@@ -108,12 +117,21 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
 
 // ─── Classes ──────────────────────────────────────────────────
 
+/** `class A::B` inside `module C` is C.A.B, and `class ::A` is A wherever it stands. */
+function pathOfClass(text: string, context: Context): { path: string; name: string; scope?: string } {
+  const parts = text.split('::').map(part => part.trim());
+  const outer = parts[0] === '' || !context.currentClass ? [] : [context.currentClass];
+  const names = [...outer, ...parts.filter(Boolean)];
+  const scope = names.slice(0, -1).join('.');
+  return { path: names.join('.'), name: names.at(-1)!, ...(scope ? { scope } : {}) };
+}
+
 function processClassDeclaration(node: Parser.SyntaxNode, context: Context): void {
   const nameNode = findChildByType(node, 'constant') || findChildByType(node, 'scope_resolution');
   if (!nameNode) return;
 
-  const name = nodeText(nameNode, context);
-  const symbolId = `${context.filePath}::${name}`;
+  const { path, name, scope } = pathOfClass(nodeText(nameNode, context), context);
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -123,6 +141,7 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
     exported: true,
+    scope,
   });
 
   // Process superclass inheritance
@@ -144,8 +163,10 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   }
 
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
+  const oldSingleton = context.isSingleton;
+  context.isSingleton = false;
 
   const body = findChildByType(node, 'body_statement');
   if (body) {
@@ -153,6 +174,7 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   }
 
   context.currentScope.pop();
+  context.isSingleton = oldSingleton;
   context.currentClass = oldClass;
 }
 
@@ -162,8 +184,8 @@ function processModuleDeclaration(node: Parser.SyntaxNode, context: Context): vo
   const nameNode = findChildByType(node, 'constant') || findChildByType(node, 'scope_resolution');
   if (!nameNode) return;
 
-  const name = nodeText(nameNode, context);
-  const symbolId = `${context.filePath}::${name}`;
+  const { path, name, scope } = pathOfClass(nodeText(nameNode, context), context);
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -173,13 +195,16 @@ function processModuleDeclaration(node: Parser.SyntaxNode, context: Context): vo
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
     exported: true,
+    scope,
   });
 
   const oldModule = context.currentModule;
   const oldClass = context.currentClass;
-  context.currentModule = name;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentModule = path;
+  context.currentClass = path;
+  context.currentScope.push(path);
+  const oldSingleton = context.isSingleton;
+  context.isSingleton = false;
 
   const body = findChildByType(node, 'body_statement');
   if (body) {
@@ -187,6 +212,7 @@ function processModuleDeclaration(node: Parser.SyntaxNode, context: Context): vo
   }
 
   context.currentScope.pop();
+  context.isSingleton = oldSingleton;
   context.currentModule = oldModule;
   context.currentClass = oldClass;
 }
@@ -194,10 +220,11 @@ function processModuleDeclaration(node: Parser.SyntaxNode, context: Context): vo
 // ─── Methods ──────────────────────────────────────────────────
 
 function processMethodDeclaration(node: Parser.SyntaxNode, context: Context): void {
-  const nameNode = findChildByType(node, 'identifier');
+  // Also `name=`, `[]` and `==`.
+  const nameNode = node.childForFieldName('name');
   if (!nameNode) return;
 
-  const name = nodeText(nameNode, context);
+  const name = (context.isSingleton ? 'self.' : '') + nodeText(nameNode, context);
   const scope = context.currentClass || undefined;
 
   const symbolId = scope
@@ -228,16 +255,8 @@ function processMethodDeclaration(node: Parser.SyntaxNode, context: Context): vo
 
 function processSingletonMethod(node: Parser.SyntaxNode, context: Context): void {
   // def self.method_name
-  const nameNode = node.childCount > 2 ? node.child(node.childCount - 2) : null;
-  let name = '';
-  
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child && child.type === 'identifier') {
-      name = nodeText(child, context);
-    }
-  }
-
+  const nameNode = node.childForFieldName('name');
+  const name = nameNode ? nodeText(nameNode, context) : '';
   if (!name) return;
 
   const scope = context.currentClass || undefined;
@@ -658,8 +677,7 @@ function isBuiltin(name: string): boolean {
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;

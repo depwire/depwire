@@ -58,8 +58,7 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
   // If this node's body is handled by its processor, don't recurse into children
   if (SCOPE_TYPES.has(node.type)) return;
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -356,7 +355,7 @@ function processEnumDeclaration(node: Parser.SyntaxNode, context: Context): void
   context.currentClass = name;
   context.currentScope.push(name);
 
-  const body = findChildByType(node, 'declaration_list');
+  const body = findChildByType(node, 'enum_declaration_list') ?? findChildByType(node, 'declaration_list');
   if (body) {
     walkNode(body, context);
   }
@@ -667,8 +666,7 @@ function resolveSymbol(name: string, context: Context): string | null {
 
 function getModifiers(node: Parser.SyntaxNode, context: Context): string[] {
   const modifiers: string[] = [];
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
     const type = child.type;
     if (type === 'visibility_modifier' || type === 'static_modifier' || type === 'abstract_modifier' || type === 'final_modifier' || type === 'readonly_modifier') {
@@ -691,8 +689,7 @@ function extractQualifiedName(node: Parser.SyntaxNode, context: Context): string
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;
@@ -700,16 +697,14 @@ function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNo
 
 function findChildrenByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode[] {
   const results: Parser.SyntaxNode[] = [];
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) results.push(child);
   }
   return results;
 }
 
 function findDescendantByTypes(node: Parser.SyntaxNode, types: string[]): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
     if (types.includes(child.type)) return child;
     const found = findDescendantByTypes(child, types);

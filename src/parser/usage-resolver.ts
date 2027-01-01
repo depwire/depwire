@@ -350,7 +350,7 @@ class Resolver {
         }
       }
       if (expr[1][0] !== 'super' && !object.exact && (!isStatic || object.of.declaration.kind === 'object')) this.addDerived(object.of, expr[2], result);
-      if (object.of.declaration.isProtocol && expr[1][0] !== 'super') this.addFitting(object.of, expr[2]);
+      if ((object.of.declaration.isProtocol || (!usage.language && object.of.declaration.kind === 'interface')) && expr[1][0] !== 'super') this.addFitting(object.of, expr[2]);
     }
     return !result.size && unsure ? undefined : result;
   }
@@ -378,8 +378,9 @@ class Resolver {
   }
 
   /**
-   * A Python class fits a `Protocol` when it has all of its members, without naming it. Whether
-   * such a class ever gets there is not known, so its member is a possible use and not a link.
+   * A class fits a Python `Protocol` or a TypeScript interface when it has all of its members,
+   * without naming it. Whether such a class ever gets there is not known, so its member is a
+   * possible use and not a link.
    */
   private addFitting(place: Place, name: string): void {
     for (const fitting of this.fitting(place)) {
@@ -390,24 +391,39 @@ class Resolver {
   /** The members of fitting classes that the use being followed may lead to. */
   private readonly fittingMembers = new Set<string>();
 
-  private fitting(protocol: Place): Place[] {
-    const known = this.fittingClasses.get(protocol.declaration);
+  private fitting(wantedBy: Place): Place[] {
+    const known = this.fittingClasses.get(wantedBy.declaration);
     if (known) return known;
-    const wanted = new Set(this.order(protocol).filter(({ declaration }) => declaration.isProtocol)
-      .flatMap(({ declaration }) => Object.keys(declaration.members)).filter(name => !/^__\w+__$/.test(name) || name === '__call__'));
-    const found: Place[] = [];
-    for (const [file, usage] of wanted.size ? this.usage : []) {
-      if (usage.language !== 'python') continue;
-      for (const declaration of usage.declarations) {
-        if (!declaration.shared || declaration.isProtocol) continue;
-        const order = this.order({ file, declaration });
-        if (order.some(item => item.declaration === protocol.declaration)) continue;
-        if ([...wanted].every(name => order.some(item => Object.hasOwn(item.declaration.members, name)))) found.push({ file, declaration });
-      }
-    }
-    this.fittingClasses.set(protocol.declaration, found);
+    const isPython = wantedBy.declaration.isProtocol;
+    const members = this.order(wantedBy).filter(({ declaration }) => isPython ? declaration.isProtocol : declaration.kind === 'interface').flatMap(({ declaration }) => Object.entries(declaration.members));
+    const wanted = new Set(members.filter(([name, member]) => isPython ? !/^__\w+__$/.test(name) || name === '__call__' : !member.optional && !/^\[/.test(name)).map(([name]) => name));
+    const byName = this.namesOfClasses(isPython ? 'python' : undefined);
+    const lists = [...wanted].map(name => byName.get(name) ?? new Set<Place>()).sort((a, b) => a.size - b.size);
+    const found = [...lists[0] ?? []].filter(place => lists.every(list => list.has(place)) && !this.order(place).some(item => item.declaration === wantedBy.declaration));
+    this.fittingClasses.set(wantedBy.declaration, found);
     return found;
   }
+
+  /** The classes and objects that have a member with each name, also from a class above them. */
+  private namesOfClasses(language: FileUsage['language']): Map<string, Set<Place>> {
+    const known = this.classesByName.get(language);
+    if (known) return known;
+    const result = new Map<string, Set<Place>>();
+    this.classesByName.set(language, result);
+    for (const [file, usage] of this.usage) {
+      if (usage.language !== language) continue;
+      for (const declaration of usage.declarations) {
+        if (language ? !declaration.shared || declaration.isProtocol : declaration.kind !== 'class' && declaration.kind !== 'object') continue;
+        const place = { file, declaration };
+        for (const item of this.order(place)) for (const name of Object.keys(item.declaration.members)) {
+          const list = result.get(name);
+          if (list) list.add(place); else result.set(name, new Set([place]));
+        }
+      }
+    }
+    return result;
+  }
+  private readonly classesByName = new Map<FileUsage['language'], Map<string, Set<Place>>>();
   private readonly fittingClasses = new Map<Declaration, Place[]>();
 
   /** The members of a declaration, and of those above and below it. */

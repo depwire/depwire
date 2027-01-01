@@ -254,4 +254,14 @@ describe('names and files that were lost', () => {
     expect(links).toContain('main.ts::go -> main.ts::Cursor.transform');
     expect(links).toContain('main.ts::Events -> main.ts::Cursor.CLOSE');
   });
+
+  it('takes a class that fits an interface without naming it for a possible use', async () => {
+    const { graph } = await read({ 'main.ts': `interface Saver { save(x: number): void; close?(): void }
+class DiskSaver { save(x: number): void {} close(): void {} open(): void {} }
+class Other { close(): void {} }
+function run(saver: Saver) { saver.save(1); saver.close?.(); }
+export const go = () => run(new DiskSaver());` });
+    const uses = (name: string) => graph.getNodeAttributes(`main.ts::${name}`).metadata?.possibleUses;
+    expect([uses('DiskSaver.save'), uses('DiskSaver.close'), uses('DiskSaver.open'), uses('Other.close')]).toEqual([1, 1, undefined, undefined]);
+  });
 });

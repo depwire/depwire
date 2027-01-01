@@ -1,3 +1,4 @@
+import { hideMacroWords } from './c-macros.js';
 import { withSyntaxErrors } from './syntax-errors.js';
 import { canonicalPath } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -20,7 +21,7 @@ export function parseCFile(
   projectRoot: string
 ): ParsedFile {
   const parser = getParser('c');
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const tree = parser.parse(hideMacroWords(sourceCode), null, { bufferSize: 1024 * 1024 });
   
   const context: Context = {
     filePath,
@@ -40,11 +41,15 @@ export function parseCFile(
   }, tree!.rootNode, sourceCode);
 }
 
+const SCOPE_TYPES = new Set(['function_definition']);
+
 function walkNode(node: Parser.SyntaxNode, context: Context): void {
   processNode(node, context);
+
+  // These read what is inside them themselves.
+  if (SCOPE_TYPES.has(node.type)) return;
   
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -87,7 +92,9 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
   const declarator = node.childForFieldName('declarator');
   if (!declarator) return;
   
-  const nameNode = extractFunctionName(declarator);
+  // In `int MACRO main(void) {` the parser takes `main` for the type.
+  const type = node.childForFieldName('type');
+  const nameNode = declarator.type === 'parenthesized_declarator' && type?.type === 'type_identifier' ? type : extractFunctionName(declarator);
   if (!nameNode) return;
   
   const name = nodeText(nameNode, context);
@@ -117,6 +124,8 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
 
 function processStructSpecifier(node: Parser.SyntaxNode, context: Context): void {
   const parent = node.parent;
+  // `struct Table table;` uses a struct. It does not declare one.
+  if (!node.childForFieldName('body') && parent?.type !== 'type_definition') return;
   let name: string | null = null;
   
   if (parent && parent.type === 'type_definition') {
@@ -150,6 +159,7 @@ function processStructSpecifier(node: Parser.SyntaxNode, context: Context): void
 
 function processEnumSpecifier(node: Parser.SyntaxNode, context: Context): void {
   const parent = node.parent;
+  if (!node.childForFieldName('body') && parent?.type !== 'type_definition') return;
   let name: string | null = null;
   
   if (parent && parent.type === 'type_definition') {
@@ -222,6 +232,11 @@ function processDeclaration(node: Parser.SyntaxNode, context: Context): void {
   const declarator = node.childForFieldName('declarator');
   
   if (!declarator) return;
+  
+  // `int run(void);` only announces a function.
+  let inner: Parser.SyntaxNode | null = declarator;
+  while (inner?.type === 'pointer_declarator') inner = inner.childForFieldName('declarator');
+  if (inner?.type === 'function_declarator' && inner.childForFieldName('declarator')?.type === 'identifier') return;
   
   const name = extractIdentifierFromDeclarator(declarator, context);
   if (!name) return;
@@ -338,8 +353,7 @@ function resolveIncludePath(includePath: string, currentFile: string, projectRoo
 }
 
 function hasStorageClass(node: Parser.SyntaxNode, className: string, context: Context): boolean {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === 'storage_class_specifier') {
       const text = nodeText(child, context);
       if (text === className) {
@@ -351,9 +365,9 @@ function hasStorageClass(node: Parser.SyntaxNode, className: string, context: Co
   // Also check parent nodes since static might be outside function_definition
   let parent = node.parent;
   while (parent) {
-    for (let i = 0; i < parent.childCount; i++) {
-      const child = parent.child(i);
-      if (child && child.type === 'storage_class_specifier') {
+    for (const child of parent.children) {
+      // Where the code can't be read well, a `static` far above is not about this.
+      if (child && child.type === 'storage_class_specifier' && child.startIndex <= node.startIndex && node.startPosition.row - child.startPosition.row <= 1) {
         const text = nodeText(child, context);
         if (text === className) {
           return true;
@@ -385,8 +399,7 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
     }
   }
   
-  for (let i = 0; i < declarator.childCount; i++) {
-    const child = declarator.child(i);
+  for (const child of declarator.children) {
     if (child && child.type === 'identifier') {
       return child;
     }
@@ -396,6 +409,12 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
 }
 
 function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context: Context): string | null {
+  // In `table[kRows][kColumns]` the names between the brackets are sizes.
+  if (declarator.type === 'array_declarator') {
+    const inner = declarator.childForFieldName('declarator');
+    return inner && extractIdentifierFromDeclarator(inner, context);
+  }
+
   if (declarator.type === 'identifier') {
     return nodeText(declarator, context);
   }
@@ -414,8 +433,7 @@ function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context:
     return nodeText(typeIdNode, context);
   }
   
-  for (let i = 0; i < declarator.childCount; i++) {
-    const child = declarator.child(i);
+  for (const child of declarator.children) {
     if (child) {
       const name = extractIdentifierFromDeclarator(child, context);
       if (name) return name;
@@ -447,8 +465,7 @@ function resolveSymbol(name: string, context: Context): string | null {
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) {
       return child;
     }

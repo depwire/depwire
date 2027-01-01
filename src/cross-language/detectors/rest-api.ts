@@ -3,6 +3,8 @@ import { readFileSync } from 'fs';
 import { join, resolve } from 'path';
 import type { ParsedFile } from '../../parser/types.js';
 import type { CrossLanguageEdge } from '../types.js';
+import { answers, findRouters, findServerCalls, findServerRoutes, isComment, isRouteDefinition } from './js-routes.js';
+import type { ServerCall } from './js-routes.js';
 
 interface HttpCall {
   method: string;
@@ -52,11 +54,12 @@ function stripTrailingSlash(p: string): string {
 function extractHttpCalls(source: string, filePath: string): HttpCall[] {
   const calls: HttpCall[] = [];
   const lines = source.split('\n');
+  const routers = findRouters(source);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     // Nearly every line has none of the calls below.
-    if (!/fetch|\.\s*(?:get|post|put|delete|patch)\s*\(/i.test(line)) continue;
+    if (!/fetch|\.\s*(?:get|post|put|delete|patch)\s*\(/i.test(line) || isComment(line)) continue;
 
     // fetch calls: fetch('/api/...') or fetch(`/api/...`)
     const fetchMatch = line.match(/fetch\s*\(\s*(['"`])([^'"`]+)\1/);
@@ -104,11 +107,12 @@ function extractHttpCalls(source: string, filePath: string): HttpCall[] {
     }
 
     // Generic HTTP client: http.get('/api/...'), client.post('/api/...')
-    const genericMatch = line.match(/\w+\s*\.\s*(get|post|put|delete|patch)\s*\(\s*(['"`])([^'"`]+)\2/i);
-    if (genericMatch && !line.match(/axios/) && !line.match(/app\s*\./) && !line.match(/router\s*\./) && !line.match(/r\s*\./)) {
-      const path = genericMatch[3];
+    const genericMatch = line.match(/(\w+)\s*\.\s*(get|post|put|delete|patch)\s*\(\s*(['"`])([^'"`]+)\3(.*)$/i);
+    // `userRoutes.get('/', auth, async c => ...)` says what this server answers, and asks for nothing.
+    if (genericMatch && !isRouteDefinition(genericMatch[1], genericMatch[5], routers) && !line.match(/axios/) && !line.match(/app\s*\./) && !line.match(/router\s*\./) && !line.match(/r\s*\./)) {
+      const path = genericMatch[4];
       if (isLocalApiPath(path)) {
-        calls.push({ method: genericMatch[1].toUpperCase(), path: cleanPath(path), file: filePath, line: i + 1 });
+        calls.push({ method: genericMatch[2].toUpperCase(), path: cleanPath(path), file: filePath, line: i + 1 });
       }
     }
   }
@@ -945,6 +949,8 @@ export function detectRestApiEdges(
   const edges: CrossLanguageEdge[] = [];
   const allCalls: HttpCall[] = [];
   const allRoutes: RouteDefinition[] = [];
+  const serverCalls: ServerCall[] = [];
+  const scripts = new Map<string, string>();
 
   for (const file of files) {
     const fullPath = join(projectRoot, file.filePath);
@@ -963,6 +969,8 @@ export function detectRestApiEdges(
     // Extract HTTP calls from TS/JS files
     if (lang === 'typescript' || lang === 'javascript') {
       allCalls.push(...extractHttpCalls(source, file.filePath));
+      serverCalls.push(...findServerCalls(source, file.filePath));
+      scripts.set(file.filePath, source);
     }
 
     // Extract Kotlin Retrofit outgoing calls
@@ -1161,6 +1169,24 @@ export function detectRestApiEdges(
 
     // Extract route definitions from all languages
     allRoutes.push(...extractRouteDefinitions(source, file.filePath));
+  }
+
+  // A request to an address that is a variable is linked only where one file alone can answer it.
+  const serverRoutes = serverCalls.length ? findServerRoutes(scripts) : [];
+  for (const call of serverCalls) {
+    const found = serverRoutes.filter(route => route.file !== call.file && answers(route, call));
+    if (new Set(found.map(route => route.file)).size !== 1) continue;
+    edges.push({
+      sourceFile: call.file,
+      targetFile: found[0].file,
+      edgeType: 'rest-api',
+      confidence: 'medium',
+      sourceLanguage: getLanguage(call.file),
+      targetLanguage: getLanguage(found[0].file),
+      sourceLine: call.line,
+      targetLine: found[0].line,
+      metadata: { httpMethod: call.method ?? found[0].method, path: call.path.replaceAll('__PARAM__', ':param') },
+    });
   }
 
   // Match calls to routes

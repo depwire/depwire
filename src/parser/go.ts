@@ -56,8 +56,7 @@ export function parseGoFile(
 
 function extractPackageName(node: Parser.SyntaxNode, context: Context): void {
   // Find package_clause at the start of the file
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === 'package_clause') {
       const pkgIdentifier = findChildByType(child, 'package_identifier');
       if (pkgIdentifier) {
@@ -68,13 +67,16 @@ function extractPackageName(node: Parser.SyntaxNode, context: Context): void {
   }
 }
 
+const SCOPE_TYPES = new Set(['function_declaration', 'method_declaration']);
+
 function walkNode(node: Parser.SyntaxNode, context: Context): void {
-  // Process current node
   processNode(node, context);
+
+  // These read what is inside them themselves.
+  if (SCOPE_TYPES.has(node.type)) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -243,11 +245,30 @@ function processTypeDeclaration(node: Parser.SyntaxNode, context: Context): void
       endLine: typeSpec.endPosition.row + 1,
       exported,
     });
+
+    if (typeNode.type !== 'interface_type') continue;
+    for (let i = 0; i < typeNode.childCount; i++) {
+      const member = typeNode.child(i);
+      const memberName = member?.type === 'method_elem' || member?.type === 'method_spec' ? member.childForFieldName('name') : null;
+      if (!member || !memberName) continue;
+      const methodName = nodeText(memberName, context);
+      context.symbols.push({
+        id: `${symbolId}.${methodName}`,
+        name: methodName,
+        kind: 'method',
+        filePath: context.filePath,
+        startLine: member.startPosition.row + 1,
+        endLine: member.endPosition.row + 1,
+        exported: isExported(methodName),
+        scope: name,
+      });
+    }
   }
 }
 
 function processConstDeclaration(node: Parser.SyntaxNode, context: Context): void {
   // Handle: const Name = value OR const ( Name = value; ... )
+  if (context.currentScope.length > 0) return;
   
   const constSpecs = findChildrenByType(node, 'const_spec');
   
@@ -502,8 +523,7 @@ function extractTypeName(typeNode: Parser.SyntaxNode, context: Context): string 
   if (typeNode.type === 'pointer_type') {
     // *UserService → UserService
     // pointer_type has 2 children: "*" and the type_identifier
-    for (let i = 0; i < typeNode.childCount; i++) {
-      const child = typeNode.child(i);
+    for (const child of typeNode.children) {
       if (child && child.type === 'type_identifier') {
         return nodeText(child, context);
       }
@@ -521,8 +541,7 @@ function extractIdentifierNames(node: Parser.SyntaxNode, context: Context): stri
     return [nodeText(node, context)];
   } else if (node.type === 'identifier_list') {
     const names: string[] = [];
-    for (let i = 0; i < node.childCount; i++) {
-      const child = node.child(i);
+    for (const child of node.children) {
       if (child && child.type === 'identifier') {
         names.push(nodeText(child, context));
       }
@@ -559,8 +578,7 @@ function resolveSymbol(name: string, context: Context): string | null {
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) {
       return child;
     }
@@ -571,8 +589,7 @@ function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNo
 function findChildrenByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode[] {
   const results: Parser.SyntaxNode[] = [];
   
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) {
       results.push(child);
     }

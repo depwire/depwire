@@ -1,3 +1,4 @@
+import { hideMacroWords } from './c-macros.js';
 import { withSyntaxErrors, withSyntaxNotApplicable } from './syntax-errors.js';
 import { canonicalPath } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -16,6 +17,8 @@ interface Context {
   currentNamespace: string | null;
   imports: Map<string, string>;
   isBuildFile: boolean;
+  /** Methods of which only the declaration was seen yet. */
+  prototypes: Set<SymbolNode>;
 }
 
 export function parseCppFile(
@@ -39,7 +42,7 @@ export function parseCppFile(
   }
 
   const parser = getParser('cpp');
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const tree = parser.parse(hideMacroWords(sourceCode), null, { bufferSize: 1024 * 1024 });
 
   const context: Context = {
     filePath,
@@ -52,6 +55,7 @@ export function parseCppFile(
     currentNamespace: null,
     imports: new Map(),
     isBuildFile: false,
+    prototypes: new Set(),
   };
 
   walkNode(tree.rootNode, context);
@@ -68,8 +72,7 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
 
   if (handledChildren) return;
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -212,8 +215,13 @@ function processTypeSpecifier(
 
   const exported = true; // In C++ headers, types are generally exported
   const scope = context.currentClass || context.currentNamespace || undefined;
-  const qualifiedName = context.currentNamespace ? `${context.currentNamespace}.${name}` : name;
+  name = name.replace(/\s*::\s*/g, '.');
+  const around = context.currentClass || context.currentNamespace;
+  const qualifiedName = around ? `${around}.${name}` : name;
   const symbolId = `${context.filePath}::${qualifiedName}`;
+  name = name.slice(name.lastIndexOf('.') + 1);
+  // `class Value;` and `struct Value *next` only name it.
+  if (!node.childForFieldName('body') && node.parent?.type !== 'type_definition') return;
 
   context.symbols.push({
     id: symbolId,
@@ -247,8 +255,7 @@ function processTypeSpecifier(
 }
 
 function processBaseClassClause(node: Parser.SyntaxNode, sourceId: string, context: Context): void {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
     // Look for type identifiers in base class specifiers
     if (child.type === 'base_class_specifier' || child.type === 'type_identifier' ||
@@ -298,7 +305,9 @@ function processEnumSpecifier(node: Parser.SyntaxNode, context: Context): void {
 
   if (!name) return;
 
-  const symbolId = `${context.filePath}::${name}`;
+  const around = context.currentClass || context.currentNamespace;
+  const qualifiedName = around ? `${around}.${name}` : name;
+  const symbolId = `${context.filePath}::${qualifiedName}`;
 
   context.symbols.push({
     id: symbolId,
@@ -313,13 +322,12 @@ function processEnumSpecifier(node: Parser.SyntaxNode, context: Context): void {
   // Extract enum constants from enumerator_list
   const body = node.childForFieldName('body') || findChildByType(node, 'enumerator_list');
   if (body) {
-    for (let i = 0; i < body.childCount; i++) {
-      const child = body.child(i);
+    for (const child of body.children) {
       if (child && child.type === 'enumerator') {
         const constNameNode = child.childForFieldName('name');
         if (!constNameNode) continue;
         const constName = nodeText(constNameNode, context);
-        const constId = `${context.filePath}::${name}.${constName}`;
+        const constId = `${context.filePath}::${qualifiedName}.${constName}`;
 
         context.symbols.push({
           id: constId,
@@ -345,33 +353,10 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
   const nameNode = extractFunctionName(declarator);
   if (!nameNode) return;
 
-  let name = nodeText(nameNode, context);
-  const qualifiedDeclarator = findChildByType(declarator, 'qualified_identifier');
-  const declaredScopeNode = qualifiedDeclarator?.childForFieldName('scope');
-  let outOfLineScope = declaredScopeNode
-    ? nodeText(declaredScopeNode, context).replace(/::/g, '.')
-    : null;
+  const name = functionNameOf(nameNode, context);
+  let outOfLineScope = scopeBefore(nameNode, context);
   if (outOfLineScope && context.currentNamespace && !outOfLineScope.startsWith(`${context.currentNamespace}.`)) {
     outOfLineScope = `${context.currentNamespace}.${outOfLineScope}`;
-  }
-
-  // Handle operator overloads: operator+, operator==, etc.
-  if (name === 'operator') {
-    // Grab the operator symbol that follows
-    const fullText = nodeText(declarator, context);
-    const opMatch = fullText.match(/operator\s*([^\s(]+)/);
-    if (opMatch) {
-      name = `operator${opMatch[1]}`;
-    }
-  }
-
-  // Handle destructor: ~ClassName
-  const fullDeclText = nodeText(declarator, context);
-  if (fullDeclText.includes('~')) {
-    const tildeMatch = fullDeclText.match(/~\s*(\w+)/);
-    if (tildeMatch) {
-      name = `~${tildeMatch[1]}`;
-    }
   }
 
   // Detect constructor: function name matches current class
@@ -387,10 +372,12 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
     ? `${context.filePath}::${scope}.${name}`
     : `${context.filePath}::${name}`;
 
-  const existing = context.symbols.find(symbol => symbol.id === symbolId);
-  if (existing) {
-    existing.endLine = Math.max(existing.endLine, node.endPosition.row + 1);
-    existing.exported = existing.exported || exported;
+  const prototype = context.symbols.find(symbol => symbol.id === symbolId && context.prototypes.has(symbol));
+  if (prototype) {
+    // The definition says where the code is. The declaration above it says who can use it.
+    prototype.startLine = node.startPosition.row + 1;
+    prototype.endLine = node.endPosition.row + 1;
+    context.prototypes.delete(prototype);
   } else {
     context.symbols.push({
       id: symbolId,
@@ -445,7 +432,8 @@ function processDeclaration(node: Parser.SyntaxNode, context: Context): void {
 
   const isStatic = hasStorageClass(node, 'static', context);
   const isConst = nodeText(node, context).includes('const');
-  const symbolId = `${context.filePath}::${name}`;
+  const around = context.currentClass || context.currentNamespace;
+  const symbolId = `${context.filePath}::${around ? `${around}.${name}` : name}`;
 
   context.symbols.push({
     id: symbolId,
@@ -467,7 +455,7 @@ function processFieldDeclaration(node: Parser.SyntaxNode, context: Context): voi
     // This is a member function declaration — create a method symbol
     const fnName = extractFunctionName(declarator);
     if (fnName) {
-      let name = nodeText(fnName, context);
+      const name = functionNameOf(fnName, context);
       const scope = context.currentClass || undefined;
       const symbolId = scope
         ? `${context.filePath}::${scope}.${name}`
@@ -476,7 +464,7 @@ function processFieldDeclaration(node: Parser.SyntaxNode, context: Context): voi
       // Don't duplicate if already processed by function_definition
       if (!context.symbols.find(s => s.id === symbolId)) {
         const exported = !hasAccessSpecifier(node, 'private', context);
-        context.symbols.push({
+        const symbol: SymbolNode = {
           id: symbolId,
           name,
           kind: 'method',
@@ -485,7 +473,9 @@ function processFieldDeclaration(node: Parser.SyntaxNode, context: Context): voi
           endLine: node.endPosition.row + 1,
           exported,
           scope,
-        });
+        };
+        context.symbols.push(symbol);
+        context.prototypes.add(symbol);
       }
     }
     return;
@@ -520,7 +510,8 @@ function processAliasDeclaration(node: Parser.SyntaxNode, context: Context): voi
   if (!nameNode) return;
 
   const name = nodeText(nameNode, context);
-  const symbolId = `${context.filePath}::${name}`;
+  const around = context.currentClass || context.currentNamespace;
+  const symbolId = `${context.filePath}::${around ? `${around}.${name}` : name}`;
 
   context.symbols.push({
     id: symbolId,
@@ -548,7 +539,8 @@ function processTypeDefinition(node: Parser.SyntaxNode, context: Context): void 
   const name = extractIdentifierFromDeclarator(declarator, context);
   if (!name) return;
 
-  const symbolId = `${context.filePath}::${name}`;
+  const around = context.currentClass || context.currentNamespace;
+  const symbolId = `${context.filePath}::${around ? `${around}.${name}` : name}`;
 
   context.symbols.push({
     id: symbolId,
@@ -937,8 +929,7 @@ function resolveSymbol(name: string, context: Context): string | null {
 }
 
 function hasStorageClass(node: Parser.SyntaxNode, className: string, context: Context): boolean {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === 'storage_class_specifier') {
       if (nodeText(child, context) === className) {
         return true;
@@ -954,8 +945,7 @@ function hasAccessSpecifier(node: Parser.SyntaxNode, specifier: string, context:
   if (!parent) return false;
 
   let lastAccess = '';
-  for (let i = 0; i < parent.childCount; i++) {
-    const child = parent.child(i);
+  for (const child of parent.children) {
     if (!child) continue;
     if (child.type === 'access_specifier') {
       lastAccess = nodeText(child, context).replace(':', '').trim();
@@ -964,6 +954,26 @@ function hasAccessSpecifier(node: Parser.SyntaxNode, specifier: string, context:
   }
 
   return lastAccess === specifier;
+}
+
+/** `operator==` and `~Value` without the spaces that can be in them. */
+function functionNameOf(node: Parser.SyntaxNode, context: Context): string {
+  const text = nodeText(node, context).replace(/<[^<>]*>$/, match => node.type === 'operator_name' ? match : '');
+  if (!/^(?:operator\b|~)/.test(text)) return text;
+  return text.replace(/\s+/g, ' ').replace(/ ?([^\w ]+) ?/g, '$1').trim();
+}
+
+/** `Value::Key` in `Value::Key::~Key() {}`. */
+function scopeBefore(node: Parser.SyntaxNode, context: Context): string | null {
+  const parts: string[] = [];
+  for (let at = node.parent; at; at = at.parent) {
+    if (at.type === 'template_function') continue;
+    if (at.type !== 'qualified_identifier') break;
+    const scope = at.childForFieldName('scope');
+    // In `int MACRO main()` the parser puts in the `::` itself.
+    if (scope && at.text.includes('::')) parts.unshift(nodeText(scope, context).replace(/<[\s\S]*>/, '').trim());
+  }
+  return parts.length ? parts.join('.').replace(/::/g, '.') : null;
 }
 
 function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode | null {
@@ -979,7 +989,8 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
   }
 
   if (declarator.type === 'pointer_declarator' || declarator.type === 'reference_declarator') {
-    const innerDeclarator = declarator.childForFieldName('declarator');
+    // The grammar gives what follows `&` no field name.
+    const innerDeclarator = declarator.childForFieldName('declarator') ?? declarator.namedChild(declarator.namedChildCount - 1);
     if (innerDeclarator) {
       return extractFunctionName(innerDeclarator);
     }
@@ -996,12 +1007,15 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
     return declarator;
   }
 
+  if (declarator.type === 'operator_cast') {
+    return declarator;
+  }
+
   if (declarator.type === 'operator_name') {
     return declarator;
   }
 
-  for (let i = 0; i < declarator.childCount; i++) {
-    const child = declarator.child(i);
+  for (const child of declarator.children) {
     if (child && (child.type === 'identifier' || child.type === 'field_identifier')) {
       return child;
     }
@@ -1011,6 +1025,12 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
 }
 
 function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context: Context): string | null {
+  // In `table[kRows][kColumns]` the names between the brackets are sizes.
+  if (declarator.type === 'array_declarator') {
+    const inner = declarator.childForFieldName('declarator');
+    return inner && extractIdentifierFromDeclarator(inner, context);
+  }
+
   if (declarator.type === 'identifier') {
     return nodeText(declarator, context);
   }
@@ -1029,8 +1049,7 @@ function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context:
     return nodeText(typeIdNode, context);
   }
 
-  for (let i = 0; i < declarator.childCount; i++) {
-    const child = declarator.child(i);
+  for (const child of declarator.children) {
     if (child) {
       const name = extractIdentifierFromDeclarator(child, context);
       if (name) return name;
@@ -1058,16 +1077,14 @@ function extractTypeName(node: Parser.SyntaxNode, context: Context): string | nu
 
 function containsType(node: Parser.SyntaxNode, type: string): boolean {
   if (node.type === type) return true;
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && containsType(child, type)) return true;
   }
   return false;
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;

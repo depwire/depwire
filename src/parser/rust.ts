@@ -43,13 +43,16 @@ export function parseRustFile(
   }, tree!.rootNode, sourceCode);
 }
 
+const SCOPE_TYPES = new Set(['function_item', 'impl_item', 'trait_item']);
+
 function walkNode(node: Parser.SyntaxNode, context: Context): void {
-  // Process current node
   processNode(node, context);
+
+  // These read what is inside them themselves.
+  if (SCOPE_TYPES.has(node.type)) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -64,6 +67,7 @@ function processNode(node: Parser.SyntaxNode, context: Context): void {
       processFunctionItem(node, context);
       break;
     case 'struct_item':
+    case 'union_item':
       processStructItem(node, context);
       break;
     case 'enum_item':
@@ -183,6 +187,8 @@ function processTraitItem(node: Parser.SyntaxNode, context: Context): void {
     endLine: node.endPosition.row + 1,
     exported,
   });
+
+  processMethods(node, name, context, true);
 }
 
 function processImplItem(node: Parser.SyntaxNode, context: Context): void {
@@ -193,41 +199,38 @@ function processImplItem(node: Parser.SyntaxNode, context: Context): void {
   const typeName = extractTypeName(typeNode, context);
   if (!typeName) return;
   
-  // Process all methods in the impl block
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child && child.type === 'function_item') {
-      const nameNode = child.childForFieldName('name');
-      if (!nameNode) continue;
-      
-      const name = nodeText(nameNode, context);
-      const exported = hasVisibility(child, 'pub');
-      
-      const symbolId = `${context.filePath}::${typeName}.${name}`;
-      
-      context.symbols.push({
-        id: symbolId,
-        name,
-        kind: 'method',
-        filePath: context.filePath,
-        startLine: child.startPosition.row + 1,
-        endLine: child.endPosition.row + 1,
-        exported,
-        scope: typeName,
-      });
-      
-      // Enter method scope
-      context.currentScope.push(`${typeName}.${name}`);
-      
-      // Process method body
-      const body = child.childForFieldName('body');
-      if (body) {
-        walkNode(body, context);
-      }
-      
-      // Exit method scope
-      context.currentScope.pop();
+  processMethods(node, typeName, context, false);
+}
+
+/** The functions inside an `impl` or a `trait`. Those of a trait can be used wherever the trait can. */
+function processMethods(node: Parser.SyntaxNode, typeName: string, context: Context, isTrait: boolean): void {
+  const members = node.childForFieldName('body');
+  if (!members) return;
+  const isExported = isTrait ? hasVisibility(node, 'pub') : node.childForFieldName('trait') !== null;
+  for (const child of members.children) {
+    if (!child || (child.type !== 'function_item' && child.type !== 'function_signature_item')) {
+      if (child && child.type !== 'type_item' && child.type !== 'const_item') walkNode(child, context);
+      continue;
     }
+    const nameNode = child.childForFieldName('name');
+    if (!nameNode) continue;
+
+    const name = nodeText(nameNode, context);
+    context.symbols.push({
+      id: `${context.filePath}::${typeName}.${name}`,
+      name,
+      kind: 'method',
+      filePath: context.filePath,
+      startLine: child.startPosition.row + 1,
+      endLine: child.endPosition.row + 1,
+      exported: isExported || hasVisibility(child, 'pub'),
+      scope: typeName,
+    });
+
+    context.currentScope.push(`${typeName}.${name}`);
+    const body = child.childForFieldName('body');
+    if (body) walkNode(body, context);
+    context.currentScope.pop();
   }
 }
 
@@ -476,11 +479,9 @@ function resolveModuleFile(moduleName: string, context: Context): string[] {
 
 function hasVisibility(node: Parser.SyntaxNode, visibility: string): boolean {
   // Check if node has a visibility_modifier child with the given visibility
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === 'visibility_modifier') {
-      const text = nodeText(child, { sourceCode: node.text } as Context);
-      return text === visibility;
+      return child.text === visibility;
     }
   }
   return false;
@@ -500,8 +501,7 @@ function extractTypeName(typeNode: Parser.SyntaxNode, context: Context): string 
   }
   
   // For other complex types, try to find a type_identifier
-  for (let i = 0; i < typeNode.childCount; i++) {
-    const child = typeNode.child(i);
+  for (const child of typeNode.children) {
     if (child && child.type === 'type_identifier') {
       return nodeText(child, context);
     }
@@ -558,8 +558,7 @@ function resolveSymbol(name: string, context: Context): string | null {
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) {
       return child;
     }

@@ -135,8 +135,8 @@ function parseLines(lines: string[], context: Context): void {
       continue;
     }
 
-    // alias declarations
-    const aliasMatch = trimmed.match(/^alias\s+(\w+)\s*[=:]/);
+    // alias and comptime declarations
+    const aliasMatch = trimmed.match(/^(?:alias|comptime)\s+(\w+)\s*(?:\[[^=]*\]\s*)?[=:]/);
     if (aliasMatch) {
       const name = aliasMatch[1];
       context.symbols.push({
@@ -301,8 +301,8 @@ function parseStructBody(
       continue;
     }
 
-    // alias inside struct
-    const aliasMatch = trimmed.match(/^alias\s+(\w+)\s*[=:]/);
+    // alias and comptime inside struct
+    const aliasMatch = trimmed.match(/^(?:alias|comptime)\s+(\w+)\s*(?:\[[^=]*\]\s*)?[=:]/);
     if (aliasMatch) {
       const name = aliasMatch[1];
       context.symbols.push({

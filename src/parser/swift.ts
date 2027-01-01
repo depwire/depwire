@@ -1,3 +1,4 @@
+import { hideDirectives } from './csharp-directives.js';
 import { withSyntaxErrors, withSyntaxNotApplicable } from './syntax-errors.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser } from './types.js';
@@ -28,7 +29,11 @@ export function parseSwiftFile(
   }
 
   const parser = getParser('swift');
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  // The parser does not know `#if` inside a type, nor these two newer forms.
+  const source = hideDirectives(sourceCode, false, 'swift')
+    .replace(/\bnonisolated\(unsafe\)/g, 'nonisolated        ')
+    .replace(/\bfunc `[^`\n]*`/g, text => 'func `' + text.slice(6, -1).replace(/\W/g, '_') + '`');
+  const tree = parser.parse(source, null, { bufferSize: 1024 * 1024 });
 
   const context: Context = {
     filePath,
@@ -58,8 +63,7 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
   // If processNode handled the children (walked body itself), skip recursion
   if (handled) return;
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -78,6 +82,7 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
       processProtocolDeclaration(node, context);
       return true; // handles its own children
     case 'function_declaration':
+    case 'protocol_function_declaration':
       processFunctionDeclaration(node, context);
       return true; // handles its own children
     case 'init_declaration':
@@ -88,7 +93,11 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
       return true;
     case 'property_declaration':
     case 'variable_declaration':
+    case 'protocol_property_declaration':
       processPropertyDeclaration(node, context);
+      return false;
+    case 'enum_entry':
+      processEnumCases(node, context);
       return false;
     case 'typealias_declaration':
       processTypealiasDeclaration(node, context);
@@ -151,8 +160,7 @@ function processImportDeclaration(node: Parser.SyntaxNode, context: Context): vo
 function processClassDeclaration(node: Parser.SyntaxNode, context: Context): void {
   // Detect the keyword: class, struct, actor, enum, extension
   let keyword = 'class';
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && ['class', 'struct', 'actor', 'enum', 'extension'].includes(child.type)) {
       keyword = child.type;
       break;
@@ -162,7 +170,7 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   // Extension handling: name from user_type or type_identifier
   if (keyword === 'extension') {
     const typeNode = findChildByType(node, 'user_type') || findChildByType(node, 'type_identifier');
-    const extName = typeNode ? nodeText(typeNode, context).trim() : 'Unknown';
+    const extName = typeNode ? nodeText(typeNode, context).replace(/<[\s\S]*$/, '').trim() : 'Unknown';
     const name = `${extName}+ext`;
     const symbolId = `${context.filePath}::${name}`;
 
@@ -180,7 +188,7 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
     context.currentClass = extName;
     context.currentScope.push(extName);
 
-    const body = findChildByType(node, 'class_body');
+    const body = findChildByType(node, 'class_body') ?? findChildByType(node, 'enum_class_body');
     if (body) {
       walkNode(body, context);
     }
@@ -197,7 +205,8 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   const modifiers = getModifiers(node, context);
   const exported = !modifiers.includes('private') && !modifiers.includes('fileprivate');
   const scope = context.currentClass || undefined;
-  const symbolId = `${context.filePath}::${name}`;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   // Determine kind based on keyword
   let kind: string = 'class';
@@ -218,17 +227,12 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   // Process inheritance
   processInheritance(node, symbolId, context);
 
-  // For enums, process cases
-  if (keyword === 'enum') {
-    processEnumCases(node, name, context);
-  }
-
   // Enter class scope
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
 
-  const body = findChildByType(node, 'class_body');
+  const body = findChildByType(node, 'class_body') ?? findChildByType(node, 'enum_class_body');
   if (body) {
     walkNode(body, context);
   }
@@ -246,7 +250,9 @@ function processProtocolDeclaration(node: Parser.SyntaxNode, context: Context): 
   const name = nodeText(nameNode, context);
   const modifiers = getModifiers(node, context);
   const exported = !modifiers.includes('private') && !modifiers.includes('fileprivate');
-  const symbolId = `${context.filePath}::${name}`;
+  const scope = context.currentClass || undefined;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -256,13 +262,14 @@ function processProtocolDeclaration(node: Parser.SyntaxNode, context: Context): 
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
     exported,
+    scope,
   });
 
   processInheritance(node, symbolId, context);
 
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
 
   const body = findChildByType(node, 'protocol_body');
   if (body) {
@@ -276,8 +283,10 @@ function processProtocolDeclaration(node: Parser.SyntaxNode, context: Context): 
 // ─── Functions ────────────────────────────────────────────────
 
 function processFunctionDeclaration(node: Parser.SyntaxNode, context: Context): void {
-  const nameNode = findChildByType(node, 'simple_identifier');
-  if (!nameNode) return;
+  // `func == (a: Point, b: Point)` has a mark for a name.
+  const func = node.children.findIndex(child => child?.type === 'func');
+  const nameNode = findChildByType(node, 'simple_identifier') ?? (func >= 0 ? node.child(func + 1) : null);
+  if (!nameNode || nameNode.type === '(') return;
 
   const name = nodeText(nameNode, context);
   const modifiers = getModifiers(node, context);
@@ -362,32 +371,33 @@ function processDeinitDeclaration(node: Parser.SyntaxNode, context: Context): vo
 // ─── Properties ───────────────────────────────────────────────
 
 function processPropertyDeclaration(node: Parser.SyntaxNode, context: Context): void {
-  const nameNode = findChildByType(node, 'simple_identifier') || findChildByType(node, 'pattern');
-  if (!nameNode) return;
-
-  const name = nodeText(nameNode, context).trim();
-  if (!name || name.includes(' ')) return;
+  // A variable inside a function can only be used there.
+  for (let parent = node.parent; parent && !['class_body', 'enum_class_body', 'protocol_body'].includes(parent.type); parent = parent.parent) {
+    if (['function_body', 'lambda_literal', 'computed_property', 'statements'].includes(parent.type)) return;
+  }
 
   const modifiers = getModifiers(node, context);
   const exported = !modifiers.includes('private') && !modifiers.includes('fileprivate');
   const scope = context.currentClass || undefined;
-  const text = nodeText(node, context);
-  const isConst = text.trimStart().startsWith('let');
+  const isConst = node.children.some(child => child?.type === 'value_binding_pattern' && child.text.startsWith('let'));
 
-  const symbolId = scope
-    ? `${context.filePath}::${scope}.${name}`
-    : `${context.filePath}::${name}`;
-
-  context.symbols.push({
-    id: symbolId,
-    name,
-    kind: isConst ? 'constant' : 'property',
-    filePath: context.filePath,
-    startLine: node.startPosition.row + 1,
-    endLine: node.endPosition.row + 1,
-    exported,
-    scope,
-  });
+  // `let width = 1, height = 2`
+  const patterns = node.children.filter(child => child?.type === 'pattern');
+  const names = patterns.length ? patterns : node.children.filter(child => child?.type === 'simple_identifier').slice(0, 1);
+  for (const nameNode of names) {
+    const name = nodeText(nameNode!, context).trim().replace(/^(?:let|var)\s+/, '');
+    if (!/^`?[\w\u0080-\uffff]+`?$/.test(name)) continue;
+    context.symbols.push({
+      id: scope ? `${context.filePath}::${scope}.${name}` : `${context.filePath}::${name}`,
+      name,
+      kind: isConst ? 'constant' : 'property',
+      filePath: context.filePath,
+      startLine: node.startPosition.row + 1,
+      endLine: node.endPosition.row + 1,
+      exported,
+      scope,
+    });
+  }
 }
 
 // ─── Type Aliases ─────────────────────────────────────────────
@@ -516,27 +526,23 @@ function processInheritance(
   }
 }
 
-function processEnumCases(
-  node: Parser.SyntaxNode,
-  enumName: string,
-  context: Context
-): void {
-  const text = nodeText(node, context);
-  const caseMatches = text.matchAll(/\bcase\s+(\w+)/g);
-  for (const match of caseMatches) {
-    const caseName = match[1];
-    if (caseName === enumName) continue; // Skip if it's the enum name itself
-    const constId = `${context.filePath}::${enumName}.${caseName}`;
-
+/** `case small, large(Int)` */
+function processEnumCases(node: Parser.SyntaxNode, context: Context): void {
+  const scope = context.currentClass;
+  if (!scope) return;
+  for (const child of node.children) {
+    // What follows `=` is a value, which is no name.
+    if (child?.type !== 'simple_identifier' || child.previousSibling?.type === '=') continue;
+    const name = nodeText(child, context);
     context.symbols.push({
-      id: constId,
-      name: caseName,
+      id: `${context.filePath}::${scope}.${name}`,
+      name,
       kind: 'constant',
       filePath: context.filePath,
-      startLine: node.startPosition.row + 1,
-      endLine: node.endPosition.row + 1,
+      startLine: child.startPosition.row + 1,
+      endLine: child.startPosition.row + 1,
       exported: true,
-      scope: enumName,
+      scope,
     });
   }
 }
@@ -677,8 +683,7 @@ function getModifiers(node: Parser.SyntaxNode, context: Context): string[] {
   const modifiers: string[] = [];
   const modList = findChildByType(node, 'modifiers') || findChildByType(node, 'modifier');
   if (modList) {
-    for (let i = 0; i < modList.childCount; i++) {
-      const child = modList.child(i);
+    for (const child of modList.children) {
       if (child) {
         const text = nodeText(child, context).trim();
         if (text) modifiers.push(text);
@@ -698,16 +703,14 @@ function getModifiers(node: Parser.SyntaxNode, context: Context): string[] {
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;
 }
 
 function findDescendantByTypes(node: Parser.SyntaxNode, types: string[]): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
     if (types.includes(child.type)) return child;
     const found = findDescendantByTypes(child, types);
