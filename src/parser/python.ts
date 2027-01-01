@@ -4,7 +4,7 @@ import { canonicalPath, isWithinRoot } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser, UnresolvedImport } from './types.js';
 import { dirname, join, resolve } from 'path';
-import { existsSync, statSync } from 'fs';
+import { isFile, isFolder, rememberPath } from './file-lookup.js';
 
 interface Context {
   filePath: string;
@@ -370,16 +370,25 @@ const STANDARD_MODULES = new Set(`
   types typing unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg winsound wsgiref xdrlib
   xml xmlrpc zipapp zipfile zipimport zlib zoneinfo`.trim().split(/\s+/));
 
+/** A script finds the files next to it. In a package, `import x` means the same in every folder. */
+function folderThatMatters(moduleName: string, currentFile: string, projectRoot: string): string {
+  const folder = dirname(currentFile);
+  return !moduleName.startsWith('.') && isFile(join(projectRoot, folder, '__init__.py')) ? '' : folder;
+}
+
 function resolveFirstPartyAbsolutePath(moduleName: string, projectRoot: string, currentFile: string): string | null {
+  return rememberPath(`resolveFirstPartyAbsolutePath\n${moduleName}\n${folderThatMatters(moduleName, currentFile, projectRoot)}\n${projectRoot}`, () => findFirstPartyAbsolutePath(moduleName, projectRoot, currentFile));
+}
+
+function findFirstPartyAbsolutePath(moduleName: string, projectRoot: string, currentFile: string): string | null {
   if (!/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/.test(moduleName)) return null;
   const modulePath = moduleName.replace(/\./g, '/');
   const ownFolder = dirname(join(projectRoot, currentFile));
   // A script finds the files next to it, unless its folder is a package or Python has a module of that name.
-  const isScript = !STANDARD_MODULES.has(moduleName.split('.')[0]) && !existsSync(join(ownFolder, '__init__.py'));
+  const isScript = !STANDARD_MODULES.has(moduleName.split('.')[0]) && !isFile(join(ownFolder, '__init__.py'));
   for (const sourceRoot of [projectRoot, join(projectRoot, 'src'), ...(isScript ? [ownFolder] : [])]) {
     for (const candidate of [join(sourceRoot, `${modulePath}.py`), join(sourceRoot, modulePath, '__init__.py')]) {
-      if (isWithinRoot(resolve(candidate), resolve(projectRoot))
-        && existsSync(candidate) && statSync(candidate).isFile()) {
+      if (isWithinRoot(resolve(candidate), resolve(projectRoot)) && isFile(candidate)) {
         return canonicalPath(candidate, projectRoot);
       }
     }
@@ -392,6 +401,10 @@ function resolveFirstPartyAbsolutePath(moduleName: string, projectRoot: string, 
  * named by the one it could have, and the files inside it are found from there.
  */
 function resolveModule(moduleName: string, currentFile: string, projectRoot: string): string | null {
+  return rememberPath(`resolveModule\n${moduleName}\n${folderThatMatters(moduleName, currentFile, projectRoot)}\n${projectRoot}`, () => findModule(moduleName, currentFile, projectRoot));
+}
+
+function findModule(moduleName: string, currentFile: string, projectRoot: string): string | null {
   const dots = /^\.*/.exec(moduleName)![0].length;
   const path = moduleName.slice(dots).replace(/\./g, '/');
   if (!dots) {
@@ -403,8 +416,8 @@ function resolveModule(moduleName: string, currentFile: string, projectRoot: str
   for (const root of dots ? [folder] : [projectRoot, join(projectRoot, 'src')]) {
     const target = join(root, path);
     if (!isWithinRoot(resolve(target), resolve(projectRoot))) continue;
-    if (path && existsSync(`${target}.py`)) return canonicalPath(`${target}.py`, projectRoot);
-    if (existsSync(target) && statSync(target).isDirectory()) return canonicalPath(join(target, '__init__.py'), projectRoot);
+    if (path && isFile(`${target}.py`)) return canonicalPath(`${target}.py`, projectRoot);
+    if (isFolder(target)) return canonicalPath(join(target, '__init__.py'), projectRoot);
   }
   return null;
 }
@@ -414,6 +427,10 @@ function isFirstPartyAbsolute(moduleName: string, projectRoot: string, currentFi
 }
 
 function resolveImportPath(moduleName: string, currentFile: string, projectRoot: string): string | null {
+  return rememberPath(`resolveImportPath\n${moduleName}\n${moduleName.startsWith('.') ? dirname(currentFile) : ''}\n${projectRoot}`, () => findImportPath(moduleName, currentFile, projectRoot));
+}
+
+function findImportPath(moduleName: string, currentFile: string, projectRoot: string): string | null {
   // Handle relative imports
   if (moduleName.startsWith('.')) {
     const currentDir = dirname(join(projectRoot, currentFile));
@@ -440,7 +457,7 @@ function resolveImportPath(moduleName: string, currentFile: string, projectRoot:
       ];
       
       for (const candidate of candidates) {
-        if (isWithinRoot(resolve(candidate), resolve(projectRoot)) && existsSync(candidate) && statSync(candidate).isFile()) {
+        if (isWithinRoot(resolve(candidate), resolve(projectRoot)) && isFile(candidate)) {
           // Return relative to project root
           return canonicalPath(candidate, projectRoot);
         }
@@ -448,7 +465,7 @@ function resolveImportPath(moduleName: string, currentFile: string, projectRoot:
     } else {
       // from . import something → __init__.py in current directory
       const initPath = join(targetDir, '__init__.py');
-      if (isWithinRoot(resolve(initPath), resolve(projectRoot)) && existsSync(initPath) && statSync(initPath).isFile()) {
+      if (isWithinRoot(resolve(initPath), resolve(projectRoot)) && isFile(initPath)) {
         return canonicalPath(initPath, projectRoot);
       }
     }
@@ -464,7 +481,7 @@ function resolveImportPath(moduleName: string, currentFile: string, projectRoot:
   ];
   
   for (const candidate of candidates) {
-    if (isWithinRoot(resolve(candidate), resolve(projectRoot)) && existsSync(candidate) && statSync(candidate).isFile()) {
+    if (isWithinRoot(resolve(candidate), resolve(projectRoot)) && isFile(candidate)) {
       return canonicalPath(candidate, projectRoot);
     }
   }

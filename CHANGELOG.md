@@ -13,7 +13,8 @@
   `__init__.py`, classes and their bases, type annotations, typed fields,
   decorators, properties and functions passed as values. A name such as
   `run` on something of an unknown type is a possible use and no longer a link
-  to every `run` in the project.
+  to every `run` in the project. A class that fits a `Protocol` without naming
+  it is a possible use too.
 - Uses inside an element with `class="x"`, `for="x"` or `in="x"` in a `.jsx` file, as Vue, Preact and
   Solid write it, were lost. They are read now.
 - An overloaded function is one symbol, at its body, and generator functions are

@@ -76,6 +76,8 @@ export interface Declaration {
   /** Python: a class has the members of its instances too. */
   shared?: boolean;
   isEnum?: boolean;
+  /** Python: any class with the same members fits this one, without naming it. */
+  isProtocol?: boolean;
   /** The fields of a Python `NamedTuple`, by position. */
   fields?: string[];
   async?: boolean;

@@ -119,6 +119,7 @@ class Resolver {
     for (const file of this.files) {
       const usage = file.usage;
       if (!usage) continue;
+      const hasCalls = file.edges.some(edge => edge.kind === 'calls');
       const exact = new Map<string, Set<string>>();
       const found: SymbolEdge[] = [];
       for (const [source, line, kind, expr] of usage.uses) {
@@ -134,12 +135,14 @@ class Resolver {
           // `this[name]()` can be any member of this object, or of a class above or below it.
           const members = new Set<string>();
           for (const value of this.value(file.filePath, expr[1])) {
-            if (value.kind === 'instance' || value.kind === 'static') this.addMembers(value.of, members);
+            if (value.kind === 'instance' || value.kind === 'static') for (const member of this.membersAround(value.of)) members.add(member);
           }
           for (const member of members) this.addPossible(member, source, line);
           continue;
         }
+        this.fittingMembers.clear();
         const targets = this.targets(file.filePath, expr);
+        for (const member of this.fittingMembers) if (!targets?.has(member)) this.addPossible(member, source, line);
         if (!targets) {
           if (expr[0] === 'member' || expr[0] === 'import') this.addPossible(this.inLanguage(usage, expr[2]), source, line);
           continue;
@@ -147,10 +150,11 @@ class Resolver {
         for (const target of targets) {
           const symbol = this.symbols.get(target);
           if (!symbol || symbol.kind === 'export') continue;
-          const key = `${target}\n${line}`;
-          const sources = exact.get(key) ?? new Set<string>();
-          sources.add(source);
-          exact.set(key, sources);
+          if (hasCalls) {
+            const key = `${target}\n${line}`;
+            const sources = exact.get(key);
+            if (sources) sources.add(source); else exact.set(key, new Set([source]));
+          }
           if (source === target || kind === 'possible' || !(this.symbols.has(source) || source.endsWith('::__file__'))) continue;
           found.push(kind === 'decorates' ? { source: target, target: source, kind, filePath: file.filePath, line }
             : { source, target, kind, filePath: file.filePath, line });
@@ -158,7 +162,7 @@ class Resolver {
       }
       // A function on an object is now a symbol of its own, so a call inside it no longer
       // belongs to the function around the object.
-      file.edges = file.edges.filter(edge => {
+      if (hasCalls) file.edges = file.edges.filter(edge => {
         if (edge.kind !== 'calls') return true;
         const sources = exact.get(`${edge.target}\n${edge.line}`);
         return !sources || sources.has(edge.source)
@@ -346,20 +350,76 @@ class Resolver {
         }
       }
       if (expr[1][0] !== 'super' && !object.exact && (!isStatic || object.of.declaration.kind === 'object')) this.addDerived(object.of, expr[2], result);
+      if (object.of.declaration.isProtocol && expr[1][0] !== 'super') this.addFitting(object.of, expr[2]);
     }
     return !result.size && unsure ? undefined : result;
   }
 
   /** Adds the members that implement or override this one. */
-  private addDerived(place: Place, name: string, result: Set<string>, seen = new Set<Declaration>()): void {
-    if (seen.has(place.declaration)) return;
+  private addDerived(place: Place, name: string, result: Set<string>): void {
+    if (!this.derived.has(place.declaration)) return;
+    let byName = this.derivedMembers.get(place.declaration);
+    if (!byName) this.derivedMembers.set(place.declaration, byName = new Map());
+    let found = byName.get(name);
+    if (!found) byName.set(name, found = this.findDerived(place, name));
+    for (const symbol of found) result.add(symbol);
+  }
+  private readonly derivedMembers = new Map<Declaration, Map<string, Set<string>>>();
+
+  private findDerived(place: Place, name: string, result = new Set<string>(), seen = new Set<Declaration>()): Set<string> {
+    if (seen.has(place.declaration)) return result;
     seen.add(place.declaration);
     for (const child of this.derived.get(place.declaration) ?? []) {
       const symbol = child.declaration.members[name]?.symbol;
       if (symbol && Object.hasOwn(child.declaration.members, name)) result.add(symbol);
-      this.addDerived(child, name, result, seen);
+      this.findDerived(child, name, result, seen);
+    }
+    return result;
+  }
+
+  /**
+   * A Python class fits a `Protocol` when it has all of its members, without naming it. Whether
+   * such a class ever gets there is not known, so its member is a possible use and not a link.
+   */
+  private addFitting(place: Place, name: string): void {
+    for (const fitting of this.fitting(place)) {
+      const member = this.members(fitting, name, false).at(-1)?.member;
+      if (member?.symbol) this.fittingMembers.add(member.symbol);
     }
   }
+  /** The members of fitting classes that the use being followed may lead to. */
+  private readonly fittingMembers = new Set<string>();
+
+  private fitting(protocol: Place): Place[] {
+    const known = this.fittingClasses.get(protocol.declaration);
+    if (known) return known;
+    const wanted = new Set(this.order(protocol).filter(({ declaration }) => declaration.isProtocol)
+      .flatMap(({ declaration }) => Object.keys(declaration.members)).filter(name => !/^__\w+__$/.test(name) || name === '__call__'));
+    const found: Place[] = [];
+    for (const [file, usage] of wanted.size ? this.usage : []) {
+      if (usage.language !== 'python') continue;
+      for (const declaration of usage.declarations) {
+        if (!declaration.shared || declaration.isProtocol) continue;
+        const order = this.order({ file, declaration });
+        if (order.some(item => item.declaration === protocol.declaration)) continue;
+        if ([...wanted].every(name => order.some(item => Object.hasOwn(item.declaration.members, name)))) found.push({ file, declaration });
+      }
+    }
+    this.fittingClasses.set(protocol.declaration, found);
+    return found;
+  }
+  private readonly fittingClasses = new Map<Declaration, Place[]>();
+
+  /** The members of a declaration, and of those above and below it. */
+  private membersAround(place: Place): Set<string> {
+    let found = this.aroundFound.get(place.declaration);
+    if (!found) {
+      this.aroundFound.set(place.declaration, found = new Set());
+      this.addMembers(place, found);
+    }
+    return found;
+  }
+  private readonly aroundFound = new Map<Declaration, Set<string>>();
 
   private addMembers(place: Place, result: Set<string>, seen = new Set<Declaration>()): void {
     if (seen.has(place.declaration)) return;

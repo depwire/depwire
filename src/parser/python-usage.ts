@@ -41,7 +41,17 @@ const SAME_VALUE = words('copy deepcopy partial partialmethod');
 const PLAIN_CALLS = words('str int float bool bytes len repr isinstance issubclass hasattr callable id hash abs round sum any all ord chr format input print range');
 /** The nodes in which a name can be set, in code without `:=`. */
 const SETS_NAMES = /^(?:block|ERROR|assignment|augmented_assignment|with_item|as_pattern|as_pattern_target|case_pattern|.*(?:_statement|_clause|_definition))$/;
+/** Expressions that start with another expression, which can be one of these again. */
+const CHAINED = words('attribute call subscript binary_operator boolean_operator');
+const MAX_CHAIN = 500;
 const DYNAMIC = words('getattr setattr delattr hasattr');
+
+/** What can stand between any two parts of the code. */
+const EXTRA = words('comment line_continuation');
+/** The parts of an expression in the order they are written. Reading them together is faster than asking for each. */
+function partsOf(node: SyntaxNode): SyntaxNode[] {
+  return node.namedChildren.filter(child => child && !EXTRA.has(child.type)) as SyntaxNode[];
+}
 
 /** Reads the names, values and uses of one parsed Python file. */
 export function collectPythonUsage(
@@ -69,6 +79,8 @@ class PythonCollector {
   /** Names that come from outside the project, with where they come from. */
   private readonly outside = new Map<number, string>();
   private isQuiet = false;
+  /** Blocks that were gone through for their names, kept because reading their parts from the tree again is slow. */
+  private readonly blocks = new Map<number, SyntaxNode>();
   private isAllOpen = false;
   private lineInText?: number;
   private readonly hasNamedExpression: boolean;
@@ -133,9 +145,8 @@ class PythonCollector {
   private outsideName(node: SyntaxNode | null | undefined): string | undefined {
     if (!node) return undefined;
     if (node.type === 'attribute') {
-      const name = node.childForFieldName('attribute')?.text;
-      const object = node.childForFieldName('object');
-      return object?.type === 'identifier' && this.outsideName(object) !== undefined ? name : undefined;
+      const [object, name] = partsOf(node);
+      return object.type === 'identifier' && this.outsideName(object) !== undefined ? name.text : undefined;
     }
     if (node.type !== 'identifier') return undefined;
     const found = this.find(node.text);
@@ -184,6 +195,7 @@ class PythonCollector {
 
   /** Every name that a function, class or module sets, because Python decides that before running it. */
   private hoist(node: SyntaxNode): void {
+    if (node.type === 'block') this.blocks.set(node.id, node);
     for (const child of node.namedChildren) {
       if (!child || !(this.hasNamedExpression || SETS_NAMES.test(child.type))) continue;
       switch (child.type) {
@@ -193,7 +205,7 @@ class PythonCollector {
           continue;
         }
         case 'lambda': continue;
-        case 'assignment': case 'augmented_assignment': case 'for_statement': this.hoistTarget(child.childForFieldName('left')); break;
+        case 'assignment': case 'augmented_assignment': case 'for_statement': this.hoistTarget(partsOf(child)[0]); break;
         case 'named_expression': this.hoistTarget(child.childForFieldName('name')); break;
         case 'as_pattern_target': this.hoistTarget(child.namedChild(0)); break;
         case 'global_statement':
@@ -242,7 +254,7 @@ class PythonCollector {
   // ── Statements ───────────────────────────────────────────
 
   private visitBlock(block: SyntaxNode): void {
-    for (const child of block.namedChildren) {
+    for (const child of (this.blocks.get(block.id) ?? block).namedChildren) {
       if (child) this.visitStatement(child);
     }
   }
@@ -376,7 +388,7 @@ class PythonCollector {
   }
 
   private leaves(block: SyntaxNode): boolean {
-    const last = block.namedChildren.filter(child => child?.type !== 'comment').at(-1);
+    const last = block.namedChildren.filter(child => !EXTRA.has(child?.type ?? '')).at(-1);
     return !!last && ['return_statement', 'raise_statement', 'continue_statement', 'break_statement'].includes(last.type);
   }
 
@@ -386,12 +398,19 @@ class PythonCollector {
     if (condition.type === 'parenthesized_expression') return this.facts(condition.namedChild(0), holds);
     if (condition.type === 'not_operator') return this.facts(condition.childForFieldName('argument'), !holds);
     if (condition.type === 'boolean_operator') {
-      const isAnd = condition.childForFieldName('operator')?.text === 'and';
-      if (isAnd !== holds) return [];
-      return [...this.facts(condition.childForFieldName('left'), holds), ...this.facts(condition.childForFieldName('right'), holds)];
+      const rights: SyntaxNode[] = [];
+      let first = condition;
+      while (first.type === 'boolean_operator' && (first.childForFieldName('operator')?.type === 'and') === holds) {
+        const [left, right] = partsOf(first);
+        rights.push(right);
+        first = left;
+      }
+      // `a and b` proves nothing when it does not hold, because either can be the reason.
+      if (first.type !== 'boolean_operator') rights.push(first);
+      return rights.reverse().flatMap(part => this.facts(part, holds));
     }
     if (condition.type !== 'call' || condition.childForFieldName('function')?.text !== 'isinstance') return [];
-    const [object, type] = condition.childForFieldName('arguments')?.namedChildren.filter(child => child?.type !== 'comment') ?? [];
+    const [object, type] = condition.childForFieldName('arguments')?.namedChildren.filter(child => !EXTRA.has(child?.type ?? '')) ?? [];
     if (!object || !type || !['identifier', 'attribute'].includes(object.type)) return [];
     const names = type.type === 'tuple' ? type.namedChildren : [type];
     const classes = names.filter(name => name && ['identifier', 'attribute'].includes(name.type)).map(name => this.quietly(() => this.visit(name!)));
@@ -517,7 +536,7 @@ class PythonCollector {
     const symbol = this.symbolAt(definition.childForFieldName('name')?.text ?? '', definition);
     const names: string[] = [];
     for (const decorator of decorators) {
-      const expression = decorator.namedChildren.find(child => child?.type !== 'comment');
+      const expression = decorator.namedChildren.find(child => !EXTRA.has(child?.type ?? ''));
       if (!expression) continue;
       const callee = expression.type === 'call' ? expression.childForFieldName('function')! : expression;
       const name = callee.type === 'attribute' ? callee.childForFieldName('attribute')!.text : callee.text;
@@ -572,7 +591,7 @@ class PythonCollector {
         declaration.returns = this.visitType(returns);
         const generic = returns.namedChild(0);
         const sent = generic?.type === 'generic_type' && ['Generator', 'AsyncGenerator'].includes(this.outsideName(generic.namedChild(0)) ?? '')
-          ? generic.namedChild(1)?.namedChildren.filter(child => child?.type !== 'comment')[1] : undefined;
+          ? generic.namedChild(1)?.namedChildren.filter(child => !EXTRA.has(child?.type ?? ''))[1] : undefined;
         if (sent) state.sent = this.quietly(() => this.visitType(sent));
       });
       const body = node.childForFieldName('body');
@@ -593,11 +612,13 @@ class PythonCollector {
   private visitParameters(parameters: SyntaxNode | null, declaration: Declaration, outside: Scope, self?: Expr): void {
     let isFirst = true;
     for (const parameter of parameters?.namedChildren ?? []) {
-      if (!parameter || parameter.type === 'comment') continue;
-      const inner = parameter.type === 'typed_parameter' ? parameter.namedChild(0)! : parameter.childForFieldName('name') ?? parameter;
+      if (!parameter || EXTRA.has(parameter.type)) continue;
+      // `a`, `a: T`, `a=1` and `a: T = 1`.
+      const parts = ['typed_parameter', 'default_parameter', 'typed_default_parameter'].includes(parameter.type) ? partsOf(parameter) : [parameter];
+      const inner = parts[0];
       const nameNode = inner.type === 'identifier' ? inner : inner.namedChild(0);
-      const typeNode = parameter.childForFieldName('type');
-      const defaultNode = parameter.childForFieldName('value');
+      const typeNode = parameter.type.startsWith('typed_') ? parts[1] : undefined;
+      const defaultNode = parameter.type.endsWith('default_parameter') ? parts.at(-1) : undefined;
       const isList = inner.type === 'list_splat_pattern';
       const isMap = inner.type === 'dictionary_splat_pattern';
       let type = typeNode ? this.inScope(outside, () => this.visitType(typeNode)) : undefined;
@@ -635,7 +656,7 @@ class PythonCollector {
     const owner = this.owner;
     this.owner = symbol ?? owner;
     for (const base of node.childForFieldName('superclasses')?.namedChildren ?? []) {
-      if (!base || base.type === 'comment') continue;
+      if (!base || EXTRA.has(base.type)) continue;
       if (base.type === 'keyword_argument') { this.visit(base); continue; }
       const target = base.type === 'subscript' ? base.childForFieldName('value')! : base;
       const value = this.visit(base.type === 'subscript' ? target : base, 'inherits');
@@ -643,6 +664,7 @@ class PythonCollector {
       const outside = this.outsideName(target);
       declaration.bases!.push(outside !== undefined && QUIET_BASES.has(outside) ? BASIC : value);
       if (outside !== undefined && ENUMS.has(outside)) declaration.isEnum = true;
+      if (outside === 'Protocol') declaration.isProtocol = true;
       if (outside === 'NamedTuple') declaration.fields = [];
     }
     this.classIndex = index;
@@ -706,7 +728,7 @@ class PythonCollector {
         return;
       }
       case 'pattern_list': case 'tuple_pattern': case 'list_pattern': case 'tuple': case 'list': case 'expression_list': {
-        const parts = target.namedChildren.filter(child => child && child.type !== 'comment') as SyntaxNode[];
+        const parts = partsOf(target);
         const splat = parts.findIndex(part => part.type === 'list_splat_pattern');
         parts.forEach((part, index) => {
           const isAfterSplat = splat >= 0 && index > splat;
@@ -729,9 +751,10 @@ class PythonCollector {
   }
 
   private visitAssignment(node: SyntaxNode): Expr {
-    const left = node.childForFieldName('left')!;
-    const right = node.childForFieldName('right');
-    const typeNode = node.childForFieldName('type');
+    // `a`, `a: T`, `a = b` and `a: T = b`.
+    const [left, ...rest] = partsOf(node);
+    const typeNode = rest[0]?.type === 'type' ? rest.shift() : undefined;
+    const right = rest.at(-1);
     const annotation = typeNode ? this.visitType(typeNode) : undefined;
     const isAlias = typeNode && this.outsideName(typeNode.namedChild(0)) === 'TypeAlias';
     const value = right ? this.visit(right) : UNKNOWN;
@@ -790,28 +813,23 @@ class PythonCollector {
   }
 
   private visitAllChildren(node: SyntaxNode): Expr {
-    for (const child of node.namedChildren) if (child && child.type !== 'comment') this.visit(child);
+    for (const child of node.namedChildren) if (child && !EXTRA.has(child.type)) this.visit(child);
     return UNKNOWN;
   }
 
   /** Reads an expression: notes what it uses and gives what it is. */
   private visit(node: SyntaxNode, kind: UseKind = 'references'): Expr {
-    switch (node.type) {
+    const type = node.type;
+    if (CHAINED.has(type)) return this.visitChain(node, type, kind);
+    switch (type) {
       case 'identifier': {
-        const value = this.named(node.text);
+        const name = node.text;
+        const value = this.named(name);
         this.use(node, kind, value);
-        return this.narrowed.get(node.text) ?? value;
+        return this.narrowed.get(name) ?? value;
       }
-      case 'attribute': {
-        const object = this.visit(node.childForFieldName('object')!);
-        const name = node.childForFieldName('attribute')!;
-        const value = this.member(object, name.text);
-        this.use(name, kind, value);
-        return this.narrowed.get(node.text) ?? value;
-      }
-      case 'call': return this.visitCall(node);
       case 'parenthesized_expression': case 'expression_statement': case 'type': {
-        const parts = node.namedChildren.filter(child => child && child.type !== 'comment') as SyntaxNode[];
+        const parts = partsOf(node);
         if (parts.length === 1) return this.visit(parts[0], kind);
         for (const part of parts) this.visit(part);
         return UNKNOWN;
@@ -831,23 +849,10 @@ class PythonCollector {
         return value;
       }
       case 'conditional_expression': {
-        const [then, condition, other] = node.namedChildren.filter(child => child && child.type !== 'comment') as SyntaxNode[];
+        const [then, condition, other] = partsOf(node);
         this.visit(condition);
         const first = this.withFacts(this.facts(condition, true), () => this.visit(then));
         return ['any', [first, other ? this.withFacts(this.facts(condition, false), () => this.visit(other)) : UNKNOWN]];
-      }
-      case 'boolean_operator': {
-        const left = node.childForFieldName('left')!;
-        const isAnd = node.childForFieldName('operator')?.text === 'and';
-        const first = this.visit(left);
-        const second = this.withFacts(this.facts(left, isAnd), () => this.visit(node.childForFieldName('right')!));
-        return isAnd ? second : ['any', [first, second]];
-      }
-      case 'binary_operator': {
-        const left = this.visit(node.childForFieldName('left')!);
-        const right = this.visit(node.childForFieldName('right')!);
-        if (left === BASIC || left === UNKNOWN || left[0] === 'external') return left === BASIC && right !== BASIC ? UNKNOWN : left;
-        return ['call', ['member', left, OPERATORS[node.childForFieldName('operator')?.text ?? ''] ?? '']];
       }
       case 'unary_operator': case 'not_operator': case 'comparison_operator': this.visitAllChildren(node); return BASIC;
       case 'await': { const value = this.visit(node.namedChild(0)!); return value === UNKNOWN || value[0] === 'external' ? value : ['await', value]; }
@@ -877,19 +882,8 @@ class PythonCollector {
       }
       case 'list_comprehension': case 'set_comprehension': case 'generator_expression': case 'dictionary_comprehension':
         return this.visitComprehension(node);
-      case 'subscript': {
-        const object = this.visit(node.childForFieldName('value')!);
-        const indexes = node.childrenForFieldName('subscript');
-        for (const index of indexes) if (index) this.visit(index);
-        const narrowed = this.narrowed.get(node.text);
-        if (narrowed) return narrowed;
-        if (indexes.length === 1 && indexes[0]?.type === 'slice') return object;
-        if (object === UNKNOWN || object[0] === 'external' || object === BASIC || object[0] === 'global') return object === BASIC ? BASIC : UNKNOWN;
-        const position = indexes.length === 1 && indexes[0]?.type === 'integer' ? Number(indexes[0].text) : NaN;
-        return ['at', object, Number.isSafeInteger(position) ? position : null];
-      }
       case 'string': case 'concatenated_string':
-        for (const part of node.descendantsOfType('interpolation')) {
+        for (const part of node.text.includes('{') ? node.descendantsOfType('interpolation') : []) {
           // A text inside a text was read with the outer one.
           let parent = part?.parent;
           while (parent && parent.id !== node.id && parent.type !== 'interpolation') parent = parent.parent;
@@ -905,6 +899,67 @@ class PythonCollector {
     }
   }
 
+  /**
+   * `a + b + c`, `a.b().c()` and `a[0][1]` are nested on the left, as deep as they are long.
+   * So they are walked from the inside out in a loop, and not by recursion.
+   */
+  private visitChain(node: SyntaxNode, type: string, kind: UseKind): Expr {
+    const steps: Array<{ node: SyntaxNode; type: string; parts: SyntaxNode[] }> = [];
+    let first = node;
+    for (;;) {
+      const parts = partsOf(first);
+      // `super()` and `cast(X, y)` are not calls of a value.
+      if (type === 'call' && this.isSpecialCall(parts[0], parts[1])) break;
+      steps.push({ node: first, type, parts });
+      first = parts[0];
+      type = first.type;
+      if (!CHAINED.has(type)) break;
+    }
+    const kindOf = (index: number): UseKind => index < 0 ? kind : steps[index].type === 'call' ? 'calls' : 'references';
+    let value = type === 'call' ? this.visitSpecialCall(first) : this.visit(first, kindOf(steps.length - 1));
+    // What the left side proves when it holds, and when it does not.
+    let facts: { isAnd: boolean; list: Array<[string, Expr]> } | undefined;
+    let choices: Expr[] | undefined;
+    for (let index = steps.length - 1; index >= 0; index--) {
+      // Nobody writes a chain this long by hand, and nothing follows one from end to end.
+      if (steps[index].type !== 'boolean_operator' && (steps.length - index) % MAX_CHAIN === 0) value = UNKNOWN;
+      const { node, type, parts } = steps[index];
+      const isBoolean = type === 'boolean_operator';
+      const isAnd = isBoolean && node.childForFieldName('operator')?.type === 'and';
+      if (!isBoolean || isAnd) choices = undefined;
+      if (type === 'attribute') {
+        const expr = this.member(value, parts[1].text);
+        this.use(parts[1], kindOf(index - 1), expr);
+        value = this.narrowed.size ? this.narrowed.get(node.text) ?? expr : expr;
+      } else if (type === 'call') value = this.visitCall(value, parts[0], parts[1]);
+      else if (type === 'subscript') value = this.visitSubscript(node, value, parts.slice(1));
+      else if (isBoolean) {
+        const left = parts[0];
+        const known = facts ? facts.isAnd === isAnd ? facts.list : [] : this.facts(left, isAnd);
+        const second = this.withFacts(known, () => this.visit(parts[1]));
+        facts = { isAnd, list: index > 0 && steps[index - 1].type === 'boolean_operator' ? [...known, ...this.facts(parts[1], isAnd)] : [] };
+        if (isAnd) value = second;
+        else if (choices) choices.push(second);
+        else value = ['any', choices = [value, second]];
+      } else {
+        const right = this.visit(parts[1]);
+        if (value === BASIC || value === UNKNOWN || value[0] === 'external') value = value === BASIC && right !== BASIC ? UNKNOWN : value;
+        else value = ['call', ['member', value, OPERATORS[node.childForFieldName('operator')?.text ?? ''] ?? '']];
+      }
+    }
+    return value;
+  }
+
+  private visitSubscript(node: SyntaxNode, object: Expr, indexes: SyntaxNode[]): Expr {
+    for (const index of indexes) this.visit(index);
+    const narrowed = this.narrowed.size ? this.narrowed.get(node.text) : undefined;
+    if (narrowed) return narrowed;
+    if (indexes.length === 1 && indexes[0].type === 'slice') return object;
+    if (object === UNKNOWN || object[0] === 'external' || object === BASIC || object[0] === 'global') return object === BASIC ? BASIC : UNKNOWN;
+    const position = indexes.length === 1 && indexes[0].type === 'integer' ? Number(indexes[0].text) : NaN;
+    return ['at', object, Number.isSafeInteger(position) ? position : null];
+  }
+
   private withFacts<T>(facts: Array<[string, Expr]>, run: () => T): T {
     if (!facts.length) return run();
     const before = this.narrowed;
@@ -914,7 +969,7 @@ class PythonCollector {
 
   private visitItems(node: SyntaxNode): Expr[] {
     return node.namedChildren.flatMap(child => {
-      if (!child || child.type === 'comment') return [];
+      if (!child || EXTRA.has(child.type)) return [];
       return [child.type === 'list_splat' ? this.each(this.visit(child.namedChild(0)!)) : this.visit(child)];
     });
   }
@@ -968,26 +1023,30 @@ class PythonCollector {
     return ['declaration', index];
   }
 
-  private visitCall(node: SyntaxNode): Expr {
-    const calleeNode = node.childForFieldName('function')!;
-    const list = node.childForFieldName('arguments')!;
-    const name = this.outsideName(calleeNode);
-    if (name === 'super' && calleeNode.type === 'identifier') {
+  private isSpecialCall(callee: SyntaxNode, list: SyntaxNode): boolean {
+    const name = this.outsideName(callee);
+    return (name === 'super' && callee.type === 'identifier') || (name === 'cast' && list.namedChildCount === 2);
+  }
+
+  private visitSpecialCall(node: SyntaxNode): Expr {
+    const [callee, list] = partsOf(node);
+    if (this.outsideName(callee) === 'super') {
       this.visitAllChildren(list);
       return this.classIndex === undefined ? UNKNOWN : ['super', this.classIndex];
     }
-    if (name === 'cast' && list.namedChildCount === 2) {
-      const type = this.visitType(list.namedChild(0)!);
-      this.visit(list.namedChild(1)!);
-      return ['typed', type];
-    }
-    const callee = this.visit(calleeNode, 'calls');
+    const type = this.visitType(list.namedChild(0)!);
+    this.visit(list.namedChild(1)!);
+    return ['typed', type];
+  }
+
+  private visitCall(callee: Expr, calleeNode: SyntaxNode, list: SyntaxNode): Expr {
+    const name = this.outsideName(calleeNode);
     if (list.type === 'generator_expression') {
       const items = this.visit(list);
       return name && COPIES.has(name) ? items : name === 'next' || name === 'max' || name === 'min' ? this.each(items) : name ? UNKNOWN : ['call', callee];
     }
     const values: Expr[] = [];
-    const nodes = list.namedChildren.filter(child => child && child.type !== 'comment') as SyntaxNode[];
+    const nodes = partsOf(list);
     let position = 0;
     const isOverItems = name === 'map' || name === 'filter' || name === 'reduce';
     if (isOverItems && nodes[0]?.type === 'lambda') {
@@ -1055,7 +1114,7 @@ class PythonCollector {
       case 'subscript': case 'generic_type': {
         const base = node.type === 'subscript' ? node.childForFieldName('value')! : node.namedChild(0)!;
         const parts = (node.type === 'subscript' ? node.childrenForFieldName('subscript') : node.namedChild(1)?.namedChildren ?? [])
-          .filter(child => child && child.type !== 'comment') as SyntaxNode[];
+          .filter(child => child && !EXTRA.has(child.type)) as SyntaxNode[];
         const outside = this.outsideName(base);
         if (outside === 'Literal') return BASIC_TYPE;
         const expr = this.visit(base, 'references-type');
@@ -1067,8 +1126,15 @@ class PythonCollector {
         if (outside !== undefined) return outsideType(outside, types, this.classIndex);
         return expr[0] === 'external' || expr === UNKNOWN ? UNKNOWN_TYPE : ['name', expr, types];
       }
-      case 'binary_operator': case 'union_type':
-        return ['union', node.namedChildren.flatMap(child => child && child.type !== 'comment' ? [this.visitType(child)] : [])];
+      case 'binary_operator': {
+        // `A | B | C` is nested on the left.
+        const parts: SyntaxNode[] = [];
+        let first = node;
+        for (; first.type === 'binary_operator'; first = partsOf(first)[0]) parts.push(partsOf(first)[1]);
+        return ['union', [first, ...parts.reverse()].map(part => this.visitType(part))];
+      }
+      case 'union_type':
+        return ['union', node.namedChildren.flatMap(child => child && !EXTRA.has(child.type) ? [this.visitType(child)] : [])];
       case 'list': return ['tuple', node.namedChildren.flatMap(child => child ? [this.visitType(child)] : [])];
       default: this.visit(node); return UNKNOWN_TYPE;
     }

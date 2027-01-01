@@ -85,4 +85,59 @@ describe('Python', () => {
     const { dead } = await read({ 'main.py': 'from web import app\nclass _Car:\n    def __len__(self):\n        return 1\n@app.route("/")\ndef _index():\n    return len(_Car())\ndef _unused():\n    return 1' });
     expect(dead).toEqual(['_unused']);
   });
+
+  it('lists a class that fits a Protocol without naming it as a possible use', async () => {
+    const { graph, links, dead } = await read({
+      'saver.py': 'from typing import Protocol\nclass Saver(Protocol):\n    name: str\n    def _save(self, x: int) -> None: ...\n    def _close(self) -> None: ...\ndef run(saver: Saver):\n    saver._save(1)',
+      'disk.py': 'class Disk:\n    name = "disk"\n    def _save(self, x):\n        return x\n    def _close(self):\n        return 1',
+      'base.py': 'class Base:\n    def __init__(self):\n        self.name = "tape"\n    def _save(self, x):\n        return x\nclass Tape(Base):\n    def _close(self):\n        return 1',
+      'other.py': 'class Half:\n    def _save(self, x):\n        return x',
+    });
+    expect(links).toContain('saver.py::run -> saver.py::Saver._save');
+    for (const id of ['disk.py::Disk._save', 'base.py::Base._save']) {
+      expect(graph.getNodeAttribute(id, 'metadata'), id).toMatchObject({ possibleUses: 1, possibleUseSites: [{ source: 'saver.py::run', line: 7 }] });
+      expect(links).not.toContain(`saver.py::run -> ${id}`);
+    }
+    // It has no `_close`, so it does not fit.
+    expect(graph.getNodeAttribute('other.py::Half._save', 'metadata')?.possibleUses).toBeUndefined();
+    expect(dead).toContain('_save');
+  });
+
+  it('reads code that goes on after a backslash', async () => {
+    const { links } = await read({ 'main.py': 'def one():\n    return 1\ndef two():\n    return 2\ndef go():\n    return one() \\\n        + two()' });
+    expect(links).toContain('main.py::go -> main.py::two');
+  });
+
+  it('keeps what `and` and `or` prove about a name', async () => {
+    const { links } = await read({ 'engine.py': ENGINE, 'main.py': 'from engine import Engine\ndef both(e, ok):\n    return ok and isinstance(e, Engine) and ok and e.run()\ndef either(e, ok):\n    return not isinstance(e, Engine) or ok or e.run()\ndef mixed(e, ok):\n    return (ok or isinstance(e, Engine)) and e.run()' });
+    expect(links).toContain(`main.py::both -> ${RUN}`);
+    expect(links).toContain(`main.py::either -> ${RUN}`);
+    expect(links).not.toContain(`main.py::mixed -> ${RUN}`);
+  });
+
+  it.each([
+    ['a sum', Array(3000).fill('one()').join(' + ')],
+    ['a chain of calls', `make()${'.a().b()'.repeat(1500)}`],
+    ['a chain of `and`', Array(1500).fill('isinstance(q, Q)').join(' and ')],
+    ['a chain of `or`', Array(3000).fill('one()').join(' or ')],
+    ['a chain of `[0]`', `q${'[0]'.repeat(1500)}`],
+  ])('reads %s with thousands of parts', async (_, long) => {
+    const { links } = await read({ 'main.py': `class Q:\n    def a(self):\n        return self\n    def b(self):\n        return self\nq = Q()\ndef one():\n    return 1\ndef make():\n    return Q()\ndef go():\n    return ${long}\ndef after():\n    return one()` });
+    expect(links).toContain('main.py::after -> main.py::one');
+  });
+
+  it('reads a type made of thousands of others', async () => {
+    const { links } = await read({ 'main.py': `class Q:\n    def a(self):\n        return 1\ndef go(q: ${Array(1500).fill('Q').join(' | ')}):\n    return q.a()` });
+    expect(links).toContain('main.py::go -> main.py::Q.a');
+  });
+
+  it('sees a file that was added after the last read', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'python-usage-'));
+    roots.push(root);
+    writeFileSync(join(root, 'main.py'), 'from tool import help_me\ndef go():\n    return help_me()');
+    await parseProject(root, { useCache: false });
+    writeFileSync(join(root, 'tool.py'), 'def help_me():\n    return 1');
+    const graph = buildGraph(await parseProject(root, { useCache: false }), root);
+    expect(graph.hasEdge('main.py::go', 'tool.py::help_me')).toBe(true);
+  });
 });

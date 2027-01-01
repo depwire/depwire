@@ -1,5 +1,5 @@
 // src/parser/wasm-init.ts
-import { Parser, Language, type Tree } from 'web-tree-sitter';
+import { Parser, Language, Node, type Tree } from 'web-tree-sitter';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync } from 'fs';
@@ -31,6 +31,16 @@ function resolveThisDir(): string {
   // In webpack bundles, this branch is dead code — isWebpackBundled()
   // returns true, so __dirname is used instead.
   return path.dirname(fileURLToPath(import.meta.url));
+}
+
+/** A node is asked for its type many times, and each time is a call into WebAssembly. No tree is ever edited, so once is enough. */
+function rememberTypes(): void {
+  const { get } = Object.getOwnPropertyDescriptor(Node.prototype, 'type')!;
+  const known = Symbol('type');
+  Object.defineProperty(Node.prototype, 'type', {
+    configurable: true,
+    get(this: Node & { [known]?: string }) { return this[known] ??= get!.call(this) as string; },
+  });
 }
 
 /**
@@ -88,6 +98,7 @@ export async function initParser(): Promise<void> {
     languages.set(name, lang);
   }
 
+  rememberTypes();
   initialized = true;
 }
 
