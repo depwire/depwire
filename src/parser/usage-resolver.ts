@@ -35,6 +35,9 @@ export function resolveUsage(files: ParsedFile[]): { added: number; possible: nu
   return new Resolver(files).run();
 }
 
+/** What every function has of its own. */
+const FUNCTION_MEMBERS = new Set(['call', 'apply', 'bind', 'name', 'length', 'prototype', 'toString']);
+
 class Resolver {
   private readonly usage = new Map<string, FileUsage>();
   private readonly symbols = new Map<string, SymbolNode>();
@@ -67,6 +70,15 @@ class Resolver {
       for (const [source, line, kind, expr] of usage.uses) {
         if (expr[0] === 'global') {
           for (const symbol of scriptNames.get(expr[1]) ?? []) this.addPossible(symbol, source, line);
+          continue;
+        }
+        if (expr[0] === 'element') {
+          // `this[name]()` can be any member of this object, or of a class above or below it.
+          const members = new Set<string>();
+          for (const value of this.value(file.filePath, expr[1])) {
+            if (value.kind === 'instance' || value.kind === 'static') this.addMembers(value.of, members);
+          }
+          for (const member of members) this.addPossible(member, source, line);
           continue;
         }
         const targets = this.targets(file.filePath, expr);
@@ -175,8 +187,13 @@ class Resolver {
     const usage = this.usage.get(file)!;
     if (expr[0] === 'local') {
       const binding = usage.bindings[expr[1]];
-      if (binding.symbol) return new Set([binding.symbol]);
-      return binding.value && (binding.value[0] === 'import' || binding.value[0] === 'module') ? this.targets(file, binding.value) : new Set();
+      // `var f = require('./x').f` and `const { f } = require('./x')` are other names for what the file exports.
+      // Taking a member out of anything else is a use where that happens, so nothing is unknown here.
+      const value = binding.value;
+      const follows = value && (value[0] === 'import' || value[0] === 'module' || (value[0] === 'member' && (!binding.symbol || this.isModule(usage, value[1]))));
+      const result = new Set(follows ? this.targets(file, value) : []);
+      if (binding.symbol) result.add(binding.symbol);
+      return result;
     }
     if (expr[0] === 'module') return new Set(this.moduleSymbols(expr[1]));
     if (expr[0] === 'import') return this.exportTargets(expr[1], expr[2]);
@@ -195,7 +212,8 @@ class Resolver {
       if (object.kind !== 'instance' && object.kind !== 'static') continue;
       const isStatic = object.kind === 'static';
       const members = this.members(object.of, expr[2], isStatic);
-      if (!members.length && this.hasUnknownBase(object.of)) unsure = true;
+      // Code elsewhere may add a member that is not written on the object itself.
+      if (!members.length && !(object.of.declaration.kind === 'function' && FUNCTION_MEMBERS.has(expr[2]))) unsure = true;
       for (const { place, member } of members) {
         const { symbol } = member;
         if (symbol) result.add(symbol);
@@ -223,10 +241,13 @@ class Resolver {
     }
   }
 
-  private hasUnknownBase(place: Place): boolean {
-    const { bases, contracts, kind } = place.declaration;
-    if (kind === 'object' || kind === 'function') return !!bases?.length;
-    return !!(bases?.length || contracts?.length) && this.bases(place).length < (bases?.length ?? 0) + (contracts?.length ?? 0);
+  private addMembers(place: Place, result: Set<string>, seen = new Set<Declaration>()): void {
+    if (seen.has(place.declaration)) return;
+    seen.add(place.declaration);
+    for (const table of [place.declaration.members, place.declaration.statics ?? {}]) {
+      for (const [name, member] of Object.entries(table)) if (member.symbol && name !== 'constructor') result.add(member.symbol);
+    }
+    for (const next of [...this.bases(place), ...this.derived.get(place.declaration) ?? []]) this.addMembers(next, result, seen);
   }
 
   /** Whether a value is known to come from outside the project, so its members are not ours. */
@@ -241,6 +262,10 @@ class Resolver {
       case 'array': return true;
       default: return false;
     }
+  }
+
+  private isModule(usage: FileUsage, expr: Expr): boolean {
+    return expr[0] === 'module' || (expr[0] === 'local' && usage.bindings[expr[1]].value?.[0] === 'module');
   }
 
   private scriptHas(name: string): boolean {
@@ -340,7 +365,9 @@ class Resolver {
         const found = this.exportOf(expr[1], expr[2]);
         if (found.length) return found.flatMap(item => this.value(item.file, item.expr));
         const exported = this.usage.get(expr[1])?.exported;
-        return exported ? this.memberValue(this.value(expr[1], exported), expr[2]) : [];
+        if (exported) return this.memberValue(this.value(expr[1], exported), expr[2]);
+        // `import x from './x.cjs'` gives everything a CommonJS file sets on `exports`.
+        return expr[2] === 'default' ? [{ kind: 'module', file: expr[1] }] : [];
       }
       case 'module': {
         const exported = this.usage.get(expr[1])?.exported;

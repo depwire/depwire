@@ -190,32 +190,76 @@ function measure(project, scope) {
     return !(container && bases(container).some(base => found.some(item => base.symbol?.declarations?.includes(item.parent))));
   }
 
+  /**
+   * What each name in the project refers to. The reference finder stops at `module.exports = { f }`
+   * and `const { f } = require(...)`, but the compiler knows where such a name leads.
+   */
+  const namedFrom = new Map();
+  /** The declarations behind a symbol, through other names for the same thing. */
+  function origins(symbol, seen = new Set()) {
+    const checker = program.getTypeChecker();
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    if (!symbol || seen.has(symbol)) return [];
+    seen.add(symbol);
+    return (symbol.declarations ?? []).flatMap(item => {
+      if (ts.isShorthandPropertyAssignment(item)) return origins(checker.getShorthandAssignmentValueSymbol(item), seen);
+      if (ts.isPropertyAssignment(item) && ts.isIdentifier(item.initializer)) return origins(checker.getSymbolAtLocation(item.initializer), seen);
+      if (ts.isBindingElement(item) && ts.isObjectBindingPattern(item.parent)) return origins(memberOf(item), seen);
+      if (ts.isPropertyAccessExpression(item) && ts.isBinaryExpression(item.parent) && item.parent.left === item) item = item.parent;
+      if (ts.isBinaryExpression(item) && ts.isIdentifier(item.right)) return origins(checker.getSymbolAtLocation(item.right), seen);
+      return [item];
+    });
+  }
+  /** The member that `{ f }` or `{ f: g }` takes out of an object. */
+  function memberOf(element) {
+    const name = element.propertyName ?? element.name;
+    return ts.isIdentifier(name) ? program.getTypeChecker().getTypeAtLocation(element.parent).getProperty(name.text) : undefined;
+  }
+  for (const path of files) {
+    const source = program.getSourceFile(path);
+    const visit = item => {
+      if (ts.isIdentifier(item) && !isDeclaration(item)) {
+        const parent = item.parent;
+        const symbol = ts.isShorthandPropertyAssignment(parent) ? program.getTypeChecker().getShorthandAssignmentValueSymbol(parent)
+          : ts.isBindingElement(parent) && parent.initializer !== item ? memberOf(parent) : program.getTypeChecker().getSymbolAtLocation(item);
+        // The name on the left of `x.f = function` sets it.
+        const isSet = ts.isPropertyAccessExpression(parent) && parent.name === item && ts.isBinaryExpression(parent.parent)
+          && parent.parent.left === parent && parent.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        if (!isSet) for (const origin of new Set(origins(symbol))) namedFrom.set(origin, [...(namedFrom.get(origin) ?? []), item]);
+      }
+      ts.forEachChild(item, visit);
+    };
+    if (source) visit(source);
+  }
+
   /** Every place that refers to a symbol. Comments and other declarations are not uses. */
   function usesOf({ source: ownSource, name, declaration }) {
     const uses = [];
+    const seen = new Set();
+    const add = (token, isPackageType) => {
+      const source = token.getSourceFile();
+      const position = token.getStart(source);
+      if (seen.has(`${source.fileName}:${position}`) || isDeclaration(token)) return;
+      seen.add(`${source.fileName}:${position}`);
+      let isImport = false;
+      for (let item = token; item; item = item.parent) {
+        if (ts.isImportDeclaration(item) || ts.isExportDeclaration(item)) isImport = true;
+        if (ts.isJSDoc(item)) return;
+      }
+      const file = relativePath(source.fileName);
+      const line = lineOf(source, position);
+      // A use inside the symbol's own body is no use, but a link from there is not wrong either.
+      const inside = source === ownSource && position >= declaration.getStart(ownSource) && position < declaration.end;
+      uses.push({ file, line, isImport, inside: inside || isPackageType || isAnother(token, declaration), from: callerAt(file, line) });
+    };
     for (const symbol of service.findReferences(ownSource.fileName, name.getStart(ownSource)) ?? []) {
       // A use of a package type is no use of our object that happens to have a member of that name.
       const isPackageType = symbol.definition.fileName.includes('/node_modules/');
       for (const reference of symbol.references) {
-        if (reference.isDefinition) continue;
-        const position = reference.textSpan.start;
-        const source = program.getSourceFile(reference.fileName);
-        const token = ts.getTokenAtPosition(source, position);
-        if (isDeclaration(token)) continue;
-        let isImport = false;
-        let isComment = false;
-        for (let item = token; item; item = item.parent) {
-          if (ts.isImportDeclaration(item) || ts.isExportDeclaration(item)) isImport = true;
-          if (ts.isJSDoc(item)) isComment = true;
-        }
-        if (isComment) continue;
-        const file = relativePath(reference.fileName);
-        const line = lineOf(source, position);
-        // A use inside the symbol's own body is no use, but a link from there is not wrong either.
-        const inside = source === ownSource && position >= declaration.getStart(ownSource) && position < declaration.end;
-        uses.push({ file, line, isImport, inside: inside || isPackageType || isAnother(token, declaration), from: callerAt(file, line) });
+        if (!reference.isDefinition) add(ts.getTokenAtPosition(program.getSourceFile(reference.fileName), reference.textSpan.start), isPackageType);
       }
     }
+    for (const token of namedFrom.get(declaration) ?? []) add(token, false);
     return uses;
   }
 

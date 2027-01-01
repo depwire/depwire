@@ -11,7 +11,7 @@
       "known": 1104
     },
     "functionLinks": {
-      "real": 2140,
+      "real": 2142,
       "found": 2140
     },
     "fileLevelLinks": {
@@ -27,7 +27,10 @@
       "deadButUsed": [],
       "notChecked": [],
       "unknownFunctions": [],
-      "missingLinks": [],
+      "missingLinks": [
+        "test/mcp-live-graph.test.ts::$o0.getParserForFile -> src/parser/detect.ts::getParserForFile",
+        "test/parse-errors.test.ts::$o0.getParserForFile -> src/parser/detect.ts::getParserForFile"
+      ],
       "missingFileLevelLinks": [
         "src/tools.ts::__file__ -> src/simulation/engine.ts::SimulationEngine.simulate"
       ],
@@ -47,15 +50,15 @@
       "known": 92
     },
     "functionLinks": {
-      "real": 42,
-      "found": 42
+      "real": 48,
+      "found": 48
     },
     "fileLevelLinks": {
       "real": 19,
       "found": 18
     },
     "reportedLinks": {
-      "checked": 194,
+      "checked": 200,
       "wrong": 0,
       "notChecked": 28
     },

@@ -5,7 +5,7 @@ import type { SymbolNode, SymbolKind } from './types.js';
 import type { Binding, Declaration, Expr, FileUsage, Member, Type, UseKind } from './usage-model.js';
 
 type Scope = { names: Map<string, number>; parent?: Scope; isFunction?: boolean };
-type FunctionState = { declaration: Declaration; thisOf?: number };
+type FunctionState = { declaration: Declaration; thisOf?: number; /** `function f(this: X)` */ thisType?: Type };
 
 const UNKNOWN: Expr = ['unknown'];
 const BASIC: Expr = ['basic'];
@@ -51,6 +51,7 @@ class Collector {
   private readonly declarations: Declaration[] = [];
   private readonly usage: FileUsage;
   private readonly symbolsAt = new Map<string, SymbolNode[]>();
+  private readonly claimed = new Set<string>();
   private readonly symbolIds: Set<string>;
   private readonly objectCounts = new Map<string, number>();
   private readonly expandos = new Map<number, number>();
@@ -136,7 +137,7 @@ class Collector {
   private use(node: SyntaxNode, kind: UseKind, expr: Expr): void {
     if (expr[0] === 'local') {
       const binding = this.bindings[expr[1]];
-      if (!binding.symbol && !['import', 'module'].includes(binding.value?.[0] ?? '')) return;
+      if (!binding.symbol && !['import', 'module', 'member'].includes(binding.value?.[0] ?? '')) return;
     }
     if (expr[0] === 'member' && (expr[1][0] === 'basic' || expr[1][0] === 'external')) return;
     this.usage.uses.push([this.owner, this.line(node), kind, expr]);
@@ -374,6 +375,7 @@ class Collector {
       case 'identifier': return this.visitName(node, 'references');
       case 'this': {
         const state = this.functions.at(-1);
+        if (state?.thisType) return ['typed', state.thisType];
         return state?.thisOf === undefined ? UNKNOWN : ['this', state.thisOf];
       }
       case 'super': {
@@ -413,7 +415,11 @@ class Collector {
         const object = this.visit(node.childForFieldName('object')!);
         const index = node.childForFieldName('index');
         if (index) this.visit(index);
-        if (index?.type !== 'string') return ['element', object];
+        if (index?.type !== 'string') {
+          const isSet = node.parent?.type === 'assignment_expression' && node.parent.childForFieldName('left')?.id === node.id;
+          if (index && index.type !== 'number' && !isSet) this.use(node, 'references', ['element', object]);
+          return ['element', object];
+        }
         const expr: Expr = ['member', object, index.text.slice(1, -1)];
         this.use(node, 'references', expr);
         return expr;
@@ -661,14 +667,15 @@ class Collector {
       const returnType = node.childForFieldName('return_type');
       const types: Type[] = [];
       const comment = this.commentTypes(node);
-      this.functions.push({ declaration, thisOf: receiver });
+      const state: FunctionState = { declaration, thisOf: receiver, ...(isArrow && this.functions.at(-1)?.thisType ? { thisType: this.functions.at(-1)!.thisType } : {}) };
+      this.functions.push(state);
       const list = node.childForFieldName('parameters');
       const single = node.childForFieldName('parameter');
       const parameters = single ? [single] : (list?.namedChildren ?? []).filter(child => {
         if (!child || child.type === 'comment') return false;
         if (!isThisParameter(child)) return true;
         const type = child.childForFieldName('type');
-        if (type) this.visitType(type);
+        if (type) state.thisType = this.visitType(type);
         return false;
       });
       parameters.forEach((parameter, position) => {
@@ -819,6 +826,14 @@ class Collector {
     this.functions.pop();
   }
 
+  /** The symbol that the parser already made for a function in `module.exports = { ... }`. */
+  private claim(name: string, node: SyntaxNode): string | undefined {
+    const id = this.symbolAt(name, node, ['function']);
+    if (!id || this.claimed.has(id)) return undefined;
+    this.claimed.add(id);
+    return id;
+  }
+
   private newSymbol(id: string, name: string, node: SyntaxNode, kind: SymbolKind = 'method'): string | undefined {
     if (!PLAIN_NAME.test(name)) return undefined;
     let unique = id;
@@ -848,7 +863,7 @@ class Collector {
       // A getter and a setter of one name are one symbol, as in a class.
       const accessor = item.children.some(child => child?.type === 'get' || child?.type === 'set');
       const pair = accessor && fixed ? declaration.members[name] : undefined;
-      const symbol = pair?.symbol ?? (fixed && key.type !== 'string' ? this.newSymbol(`${path}.${name}`, name, item) : undefined);
+      const symbol = pair?.symbol ?? (fixed && key.type !== 'string' ? this.claim(name, item) ?? this.newSymbol(`${path}.${name}`, name, item) : undefined);
       const inner = this.declare({ kind: 'function', ...(symbol ? { symbol } : {}), members: noMembers() });
       methods.set(item.id, inner);
       const setter = item.children.some(child => child?.type === 'set');
@@ -877,7 +892,7 @@ class Collector {
       const value = item.childForFieldName('value');
       if (item.type !== 'pair' || !value) { this.visit(item); continue; }
       if (FUNCTION_VALUES.has(value.type)) {
-        const symbol = fixed && key.type !== 'string' ? this.newSymbol(`${path}.${name}`, name, item) : undefined;
+        const symbol = fixed && key.type !== 'string' ? this.claim(name, item) ?? this.newSymbol(`${path}.${name}`, name, item) : undefined;
         const member: Member = symbol ? { symbol } : {};
         if (fixed) declaration.members[name] = member;
         member.value = this.visitFunctionValue(value, type, symbol, value.type === 'arrow_function' ? undefined : index);
@@ -937,7 +952,7 @@ class Collector {
       }
       if ((object.text === 'exports' && this.find('exports') === undefined) || (object.text === 'module.exports' && this.find('module') === undefined)) {
         this.isModule = true;
-        let symbol = isFunction ? this.symbolAt(name, right, ['function']) ?? this.symbolAt(name, node, ['function']) : undefined;
+        let symbol = isFunction ? this.symbolAt(name, right, ['function']) ?? this.symbolAt(name, node, ['function', 'variable', 'constant']) : undefined;
         if (isFunction) symbol ??= this.newSymbol(`${this.filePath}::${name}`, name, node);
         const value = isFunction ? this.visitFunctionValue(right, undefined, symbol) : this.visit(right);
         this.usage.exports[name] = value;

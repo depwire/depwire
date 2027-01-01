@@ -14,14 +14,15 @@
 
 ### Added
 - **Possible uses.** When code uses a name on something whose type is not known,
-  Depwire no longer stays silent. `get_symbol_info`, `get_dependents` and
+  or builds the name at run time as in `this[name]()`, Depwire no longer stays
+  silent. `get_symbol_info`, `get_dependents` and
   `impact_analysis` list these places as `possibleUses`. `find_dead_code` leaves
   such symbols out and counts them in `possiblyUsed`.
 
 ### Changed
 - Projects in TypeScript and JavaScript show more symbols and links than before,
   and far less dead code, so health results can change.
-- Reading a project without a saved cache takes longer, 1.2 to 1.4 times in the
+- Reading a project without a saved cache takes longer, 1.1 to 1.5 times in the
   projects measured.
 - RESOLUTION_VERSION 15 → 16: saved parse caches are rebuilt once.
   `formatVersion` stays 2.
