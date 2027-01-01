@@ -390,7 +390,7 @@
             "filePath": "sample.rs",
             "startLine": 2,
             "endLine": 2,
-            "exported": false
+            "exported": true
           }
         ],
         "edges": [
@@ -426,7 +426,7 @@
           "filePath": "sample.rs",
           "startLine": 2,
           "endLine": 2,
-          "exported": false
+          "exported": true
         }
       }
     ],
@@ -1025,7 +1025,15 @@
             "exported": true
           }
         ],
-        "edges": [],
+        "edges": [
+          {
+            "source": "sample.mojo::caller",
+            "target": "sample.mojo::leaf",
+            "kind": "calls",
+            "filePath": "sample.mojo",
+            "line": 4
+          }
+        ],
         "syntaxCheck": "not_applicable",
         "syntaxErrors": null
       }
@@ -1054,7 +1062,17 @@
         }
       }
     ],
-    "edges": []
+    "edges": [
+      {
+        "source": "sample.mojo::caller",
+        "target": "sample.mojo::leaf",
+        "attributes": {
+          "kind": "calls",
+          "filePath": "sample.mojo",
+          "line": 4
+        }
+      }
+    ]
   },
   "ruby": {
     "files": [
