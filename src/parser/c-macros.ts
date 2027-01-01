@@ -52,6 +52,15 @@ export function hideMacroWords(source: string): string {
   return from ? result + source.slice(from) : source;
 }
 
+/** In a C file, `namespace lib {` and `extern "C" {` between `#ifdef __cplusplus` and `#endif` are for C++ alone. */
+export function hideCppWraps(source: string): string {
+  if (!source.includes('__cplusplus')) return source;
+  return source.replace(/^([ \t]*#[ \t]*if(?:def[ \t]+|[ \t]+defined[ \t]*\(?[ \t]*)__cplusplus\b[^\n]*\n)([^#]*)(?=^[ \t]*#)/gm, (all: string, head: string, body: string) => {
+    const left = body.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '').replace(/extern\s*"C"|(?:inline\s+)?\bnamespace\b(?:\s+[\w:]+)?|using\s+namespace\s+[\w:]+\s*;/g, '').replace(/[{}]/g, '');
+    return left.trim() ? all : head + body.replace(/[^\n\r]/g, ' ');
+  });
+}
+
 /** `LIBRARY_BEGIN` on its own line, between declarations. */
 function isAlone(source: string, start: number, end: number, next: number): boolean {
   const lineStart = source.lastIndexOf('\n', start - 1) + 1;

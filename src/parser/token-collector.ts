@@ -1,4 +1,4 @@
-import { findMacroWords } from './c-macros.js';
+import { findMacroWords, hideCppWraps } from './c-macros.js';
 import type { SymbolNode } from './types.js';
 import type { Chain, ClassFacts, NamedType, Overload, TokenFacts } from './token-model.js';
 import type { TokenLanguage } from './token-languages.js';
@@ -22,6 +22,8 @@ const TYPE_PREFIXES = new Set(['mut', 'dyn', 'impl', 'const', 'final', 'in', 'ou
   'class', 'union', 'typename', 'volatile', 'readonly', 'required', 'covariant', 'late', 'params', 'scoped', 'suspend', 'vararg', 'noinline', 'crossinline',
   'unowned', 'weak', 'indirect', 'restrict', 'lent', 'consuming', 'borrowing', 'sending', 'static', 'extern', 'inline', 'register']);
 /** What can stand before the type or the name in a declaration. */
+/** Attributes that Rust itself has. */
+const RUST_ATTRIBUTES = new Set(['allow', 'automatically_derived', 'bench', 'cfg', 'cold', 'default', 'deny', 'deprecated', 'doc', 'expect', 'export_name', 'feature', 'forbid', 'global_allocator', 'ignore', 'inline', 'link', 'link_name', 'link_section', 'macro_export', 'macro_use', 'must_use', 'no_main', 'no_mangle', 'no_std', 'non_exhaustive', 'panic_handler', 'path', 'proc_macro', 'proc_macro_attribute', 'proc_macro_derive', 'recursion_limit', 'repr', 'rustfmt', 'clippy', 'should_panic', 'target_feature', 'test', 'track_caller', 'used', 'warn']);
 const MODIFIERS = new Set([...TYPE_PREFIXES, 'public', 'private', 'protected', 'internal', 'static', 'abstract', 'virtual', 'override', 'sealed', 'async', 'extern',
   'partial', 'unsafe', 'new', 'default', 'synchronized', 'native', 'transient', 'strictfp', 'explicit', 'friend', 'constexpr', 'consteval', 'constinit', 'mutable',
   'external', 'factory', 'var', 'val', 'let', 'open', 'lateinit', 'inline', 'pub', 'fileprivate', 'lazy', 'event', 'fixed', 'thread_local', 'operator', 'implicit']);
@@ -89,20 +91,33 @@ class Collector {
     this.fileId = `${filePath}::__file__`;
     if (language.name === 'csharp') source = hideDirectives(source, true);
     if (language.name === 'swift') source = hideDirectives(source, true, 'swift');
+    if (language.name === 'c') source = hideCppWraps(source);
     let tokens = tokenize(source, language);
     const spaces: string[] = [];
+    const includes: string[] = [];
+    const macros: string[] = [];
     if (language.family === 'c') {
+      const made = new Map(symbols.map(symbol => [`${symbol.startLine} ${symbol.name}`, symbol.id]));
+      source.split('\n').forEach((line, index) => {
+        const match = /^[ \t]*#[ \t]*(?:include[ \t]*(["<][^">\n]+)|define[ \t]+(\w+))/.exec(line);
+        const id = match?.[2] && made.get(`${index + 1} ${match[2]}`);
+        if (match?.[1]) includes.push(match[1]); else if (id) macros.push(id);
+      });
       // `#define LIBRARY_BEGIN namespace library { namespace detail {`
       for (const [line] of source.matchAll(/^[ \t]*#[ \t]*define\b.*\bnamespace\b.*$/gm)) for (const match of line.matchAll(/\bnamespace\s+(\w+)/g)) spaces.push(match[1]);
-      const macros = new Set(findMacroWords(source).map(([start]) => start));
-      if (macros.size) {
-        this.hidden = tokens.filter(token => macros.has(token.at));
-        tokens = tokens.filter(token => !macros.has(token.at));
+      const words = new Set(findMacroWords(source).map(([start]) => start));
+      if (words.size) {
+        this.hidden = tokens.filter(token => words.has(token.at));
+        tokens = tokens.filter(token => !words.has(token.at));
       }
     }
+    const modules = language.name === 'rust' ? [...source.matchAll(/\bpath\s*=\s*"([^"\n]+)"\s*\)?\s*\]\s*(?:#\[[^\]\n]*\]\s*)*(?:pub(?:\([^)\n]*\))?\s+)?mod\s+(\w+)\s*;/g)].map(([, path, name]): [string, string] => [name, path]) : [];
     ({ tokens: this.tokens, pairs: this.pairs, opens: this.opens } = pair(tokens));
     if (language.name === 'csharp') this.findAttributes();
-    this.facts = { language: language.family ?? language.name, imports: [], packages: spaces, classes: {}, results: {}, extensions: [], uses: [], open: [] };
+    if (language.name === 'rust') this.tokens.forEach((token, index) => { if (token.text === '#' && token.kind === 'mark') this.readRustAttribute(this.text(index + 1) === '!' ? index + 2 : index + 1); });
+    this.facts = { language: language.family ?? language.name, imports: [], packages: spaces, classes: {}, results: {}, extensions: [], uses: [], open: [], ...macros.length && { macros }, ...includes.length && { includes }, ...modules.length && { modules } };
+    // Nothing can use it, and it still does its work.
+    for (const symbol of symbols) if (symbol.name === 'static_assert') this.facts.open.push([symbol.id, symbol.startLine]);
   }
 
   run(): TokenFacts {
@@ -914,7 +929,6 @@ class Collector {
       let end = index;
       while (end + 1 < this.tokens.length && this.tokens[end + 1].at < token.define.end) end++;
       this.owners.push({ symbol, name: index, start: index, end, body: index, marks: [] });
-      (this.facts.macros ??= []).push(symbol.id);
       this.readJoined(symbol.id, index, end, new Set(token.define.params));
     });
     this.owners.sort((a, b) => a.start - b.start || b.end - a.end);
@@ -1135,6 +1149,32 @@ class Collector {
       }
     }
   }
+  /** `#[arg(default_value = "a", value_parser = check)]` uses `check` and nothing else. */
+  private readRustAttribute(open: number): void {
+    if (this.text(open) !== '[' || this.pairs[open] < 0) return;
+    const head = this.text(open + 1);
+    if (head === 'derive') { this.done.add(open + 1); return; }
+    const isPlain = RUST_ATTRIBUTES.has(head) && this.text(open + 2) !== '::';
+    const read = (from: number, end: number): void => {
+      for (let at = from; at < end; at = this.nextPiece(at, end)) {
+        let last = at;
+        while (this.text(last + 1) === '::') last += 2;
+        const next = this.text(last + 1);
+        if (at === open + 1 ? isPlain : isPlain || next === '=') for (let name = at; name <= last; name++) this.done.add(name);
+        else if (at !== open + 1 && this.isName(last) && [',', ')', '('].includes(next)) this.loose.add(last);
+        if (next === '(' && this.pairs[last + 1] > 0) read(last + 2, this.pairs[last + 1]);
+      }
+    };
+    read(open + 1, this.pairs[open]);
+  }
+  /** `__attribute__((constructor))`, also when a macro writes it. */
+  private isRunByItself(name: number): boolean {
+    for (let at = name - 1; at >= 0 && at > name - 20 && ![';', '}', '{'].includes(this.text(at)); at--) if (['constructor', 'destructor', '__constructor__', '__destructor__'].includes(this.text(at)) && this.text(at - 1) === '(') return true;
+    return false;
+  }
+
+  /** Names that only the macro of an attribute understands. */
+  private loose = new Set<number>();
   private attributes = new Set<number>();
   private readonly attributeEnds = new Set<number>();
   /** The names before `=` in an attribute, with the name of the attribute. */
@@ -1179,7 +1219,11 @@ class Collector {
     const isMember = symbol.id.slice(symbol.id.indexOf('::') + 2).includes('.');
     // .NET runs `static User() {...}` by itself.
     if (this.is('csharp') && this.text(name - 1) === 'static') facts.open.push([symbol.id, symbol.startLine]);
-    if (owner.marks.some(mark => mark && !QUIET_MARKS.has(mark)) || language.entries.test(symbol.name) || (isMember && language.called.test(symbol.name.replace(/^self\./, '')))) facts.open.push([symbol.id, symbol.startLine]);
+    if (language.family === 'c' && symbol.kind === 'function' && this.isRunByItself(name)) facts.open.push([symbol.id, symbol.startLine]);
+    const isRun = owner.marks.some(mark => mark && !QUIET_MARKS.has(mark)) || language.entries.test(symbol.name);
+    // Who runs `static void main` or an `@Test` method uses its class too.
+    if ((isRun || /^main$/i.test(symbol.name)) && isMember && ['java', 'kotlin', 'csharp'].includes(language.name) && symbol.kind === 'method') for (let id = symbol.id.slice(0, symbol.id.lastIndexOf('.')); id.includes('::'); id = id.includes('.', id.indexOf('::')) ? id.slice(0, id.lastIndexOf('.')) : '') facts.open.push([id, symbol.startLine]);
+    if (isRun || (isMember && language.called.test(symbol.name.replace(/^self\./, '')))) facts.open.push([symbol.id, symbol.startLine]);
     if (symbol.kind === 'type_alias' && this.is('swift')) {
       // `typealias Spec = Shape & Named` has what both have.
       const facts: ClassFacts = this.facts.classes[symbol.id] ??= { bases: [], fields: {} };
@@ -1777,7 +1821,10 @@ class Collector {
     if (given) { this.declare(index, typeof given === 'function' ? given() : given); return index; }
     if (this.language.lets.has(text) && !(this.is('dart') && !this.isDartLet(index))) { this.visitLet(index); return index; }
     const isPart = this.language.member.has(this.text(index - 1)) && !this.isBareReference(index - 1);
+    // `write!(out, ...)` runs the method `write_fmt` of `out`.
+    if ((text === 'write' || text === 'writeln') && this.is('rust') && this.text(index + 1) === '!') this.use(this.owner, token, ['member', UNKNOWN, 'write_fmt'], false);
     if (this.done.has(index)) return index;
+    if (this.loose.has(index)) { this.use(this.owner, token, ['member', UNKNOWN, text], false); return index; }
     if (isPart && !this.follows(index)) {
       // `..name` in Dart, `.name` in Swift, and a member of something that is not a name.
       if (token.kind === 'word' && (!this.language.keywords.has(text) || (this.is('swift') && !['init', 'self', 'Type', 'Protocol'].includes(text)))) this.use(this.owner, token, ['member', this.is('swift') ? this.expected(index - 1) : UNKNOWN, text], this.isCalled(index + 1));
@@ -1811,10 +1858,11 @@ class Collector {
   private isDartLet(index: number): boolean { return this.text(index + 2) === '=' || this.text(index) === 'var'; }
 
   private visitInside(code: Token[]): void {
-    const before = { tokens: this.tokens, pairs: this.pairs, declared: this.declared, done: this.done, scopes: this.scopes, active: this.active, startsAt: this.startsAt, waiting: this.waiting, attributes: this.attributes, settings: this.settings, calls: this.calls, named: this.named, receivers: this.receivers, bodies: this.bodies };
+    const before = { tokens: this.tokens, pairs: this.pairs, declared: this.declared, done: this.done, loose: this.loose, scopes: this.scopes, active: this.active, startsAt: this.startsAt, waiting: this.waiting, attributes: this.attributes, settings: this.settings, calls: this.calls, named: this.named, receivers: this.receivers, bodies: this.bodies };
     ({ tokens: this.tokens, pairs: this.pairs } = pair(code));
     this.declared = new Map();
     this.done = new Set();
+    this.loose = new Set();
     this.scopes = new Map();
     this.active = [];
     this.startsAt = new Map();
@@ -1947,6 +1995,15 @@ class Collector {
     const { language } = this;
     const before = this.text(index - 1);
     const inClass = this.around.length > 0 && CLASSES.has(this.around.at(-1)!.symbol.kind) && this.around.at(-1)!.name < index;
+    if (before === '*' && language.family === 'c' && this.text(index - 2) === '(') {
+      // `void (*done)(int)` makes a name, and `return (*done)(1)` uses one.
+      const end = this.text(index + 1) === '[' ? this.after(index + 1) : index + 1;
+      const type = this.text(index - 3);
+      if (this.text(end) === ')' && this.text(end + 1) === '(' && (type === '*' ? this.isWord(index - 4) : this.isWord(index - 3) && !['return', 'else', 'do', 'case', 'sizeof', 'throw', 'co_return', 'co_yield', 'co_await', 'not', 'and', 'or'].includes(type))) {
+        this.declare(index, UNKNOWN);
+        return true;
+      }
+    }
     if (this.is('go')) {
       if (this.isName(index) && (this.text(index + 1) === ':=' || this.text(index + 1) === ',') && !inClass) return this.visitShort(index);
       if (inClass && this.isNewLineAny(index) && this.isName(index)) return this.visitGoField(index);

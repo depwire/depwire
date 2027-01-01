@@ -123,6 +123,10 @@ const FOUND: Record<string, Case[]> = {
     ['a name that a macro puts together', 'static int fs__link(int* r) { return 1; }\nstatic int fs__other(int* r) { return 2; }\n#define RUN(lc) fs__##lc(r)\nint work(int* r) { return RUN(link); }', ['?fs__link', '-fs__other']],
     ['a name with the parameter in front', 'static int a_init(void) { return 1; }\n#define START(n) n##_init()\nint work(void) { return START(a); }', ['?a_init']],
     ['a macro that stands in for a function in some builds', { 'loop.h': '#ifdef __linux__\nint ring_close(int fd);\n#else\n#define ring_close(fd) 0\n#endif', 'linux.c': '#include "loop.h"\nint ring_close(int fd) { return fd; }', 'fs.c': '#include "loop.h"\nint stop(int fd) { return ring_close(fd); }' }, ['fs.c::stop -> linux.c::ring_close', 'fs.c::stop -> loop.h::ring_close']],
+    ["a name that no include reaches", {"a.c": "#define LIMIT 4\nstatic int run(void) { return LIMIT; }\nint a(void) { return run(); }", "b.c": "int b(void) { return LIMIT; }", "c.c": "#include \"d.h\"\nint c(void) { return SIZE; }", "d.h": "#define SIZE 2"}, ["a.c::run -> a.c::LIMIT", "!b.c::b -> a.c::LIMIT", "c.c::c -> d.h::SIZE"]],
+    ["a pointer to a function with the name of a function", "static int run(int a) { return a; }\nstatic int other(int a) { return a; }\nint main(void) { int (*other)(int) = run; return other(1); }", ["main -> run"]],
+    ["a function that runs by itself", "__attribute__((constructor)) static void setup(void) { }\nstatic void gone(void) { }", ["?setup", "-gone"]],
+    ["a header that C++ can read too", {"run.h": "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint run(int a);\n#ifdef __cplusplus\n}\n#endif", "run.c": "#include \"run.h\"\nint run(int a) { return a; }", "main.c": "#include \"run.h\"\nint main(void) { return run(1); }"}, ["main.c::main -> run.c::run"]],
   ],
   cpp: [
     ['a constant as the size of a field', 'static const int kCount = 4;\nclass Cache {\n  int parts_[kCount];\n public:\n  int size() { return kCount; }\n};', ['Cache.size -> kCount', '!Cache.size -> Cache.kCount']],
@@ -137,6 +141,11 @@ const FOUND: Record<string, Case[]> = {
   ],
   java: [
     ['a constant of an interface that holds a lambda', 'public interface Con {\n  Con NOP = t -> { };\n  static Con nop() { return NOP; }\n  void accept(int t);\n}', ['Con.nop -> Con.NOP']],
+    ["a class that the system starts", "class Start {\n  public static void main(String[] args) { }\n}\nclass Gone { }", ["?Start", "-Gone"]],
+    ["a class with a test", {"RunTest.java": "class RunTest {\n  @Test void works() { }\n}"}, ["?RunTest"]],
+  ],
+  kotlin: [
+    ["names imported from a private object", {"A.kt": "package x\n\nimport x.Coll.Sup.NAME\nimport x.Coll.Sup.has\n\nclass Coll {\n    fun go(s: String): Boolean = s.has() && NAME == s\n    private object Sup {\n        const val NAME = \"a\"\n        fun String.has(): Boolean = true\n    }\n}"}, ["Coll.go -> Coll.Sup.NAME"]],
   ],
   mojo: [
     ['the keys of a map', 'alias ONE = 1\nfn go():\n    var d = {ONE: 1}\n', ['go -> ONE']],
@@ -146,11 +155,17 @@ const FOUND: Record<string, Case[]> = {
     ['a program that does not start in src', { 'Cargo.toml': '[package]\nname = "rg"\n[[bin]]\nname = "rg"\npath = "crates/core/begin.rs"', 'crates/core/begin.rs': 'mod flags;\nfn main() { flags::go(); }', 'crates/core/flags/mod.rs': 'mod low;\npub fn go() -> i32 { crate::flags::low::raw() }', 'crates/core/flags/low.rs': 'pub(super) fn raw() -> i32 { 1 }' }, ['crates/core/flags/mod.rs::go -> crates/core/flags/low.rs::raw', 'crates/core/begin.rs::main -> crates/core/flags/mod.rs::go']],
     ['a function passed on under another name', { 'src/main.rs': 'mod flags;\nfn main() { flags::build(); }', 'src/flags/mod.rs': 'pub(crate) use crate::flags::{\n  bash::make as build,\n};\nmod bash;', 'src/flags/bash.rs': 'pub(crate) fn make() {}' }, ['src/main.rs::main -> src/flags/bash.rs::make']],
     ['a name inside the text of a macro', 'const LIMIT: i32 = 1;\nconst WIDTH: usize = 2;\nfn id() {}\nfn go() { println!("{LIMIT} {0:>WIDTH$} {{id}}", 1); let _ = "/users/{id}"; }', ['go -> LIMIT', 'go -> WIDTH', '-id']],
+    ["one function for each build", {"Cargo.toml": "[package]\nname = \"one\"", "src/lib.rs": "mod a;\npub fn start() { a::build(); }", "src/a.rs": "pub(crate) use inner::make;\npub fn build() { make(); }\n#[cfg(feature = \"x\")]\npub(crate) mod inner { pub(crate) fn make() {} }"}, ["src/a.rs::build -> src/a.rs::make"]],
+    ["a check named in an attribute", "struct Opt {\n  #[arg(default_value = \"a\", value_parser = check)]\n  a: String,\n}\nfn check(s: &str) -> String { s.into() }\nfn default_value() { }", ["Opt -> check", "-default_value"]],
+    ["a module with its own file name", {"Cargo.toml": "[package]\nname = \"one\"", "src/lib.rs": "#[path = \"unix.rs\"]\nmod imp;\npub fn go() { imp::open(); }", "src/unix.rs": "pub(crate) fn open() {}"}, ["src/lib.rs::go -> src/unix.rs::open"]],
+    ["a name from a module that has another name here", {"Cargo.toml": "[package]\nname = \"one\"", "src/lib.rs": "mod run;\nmod user;", "src/run.rs": "pub(crate) fn plain() {}", "src/user.rs": "use crate::{run as task};\npub fn dump() { use task::plain; plain(); }"}, ["src/user.rs::dump -> src/run.rs::plain"]],
+    ["a method behind NonNull", "use std::ptr::NonNull;\nstruct Block { a: i32 }\nimpl Block { fn close(&self) {} }\nstruct List { head: NonNull<Block> }\nimpl List { fn go(&self) { unsafe { self.head.as_ref().close() } } }", ["List.go -> Block.close"]],
   ],
   swift: [
     ['the keys of a map', 'struct A {\n  private let host = "a"\n  func go() -> Int { [host: 1].count }\n}', ['A.go -> A.host']],
     ['code inside a raw text', 'private let sep = ","\nprivate let other = ","\nprivate let last = ","\nfunc go() -> String { #"a "b" \\#(sep)"# }\nfunc more() -> String { #"""\n  it\'s "" \\#(other)\n  """# + last }', ['go -> sep', 'more -> other', 'more -> last']],
     ['a test that the library runs', '@Suite(.tags(.x), .serialized)\n@MainActor\nstruct CheckTests {\n  @Test(\n    "long name",\n    arguments: [1, 2]\n  )\n  func check(_ a: Int) {}\n}', ['?CheckTests', '?CheckTests.check']],
+    ["a private value in a text with its own marks", "struct Gen {\n  private let one = \"1\"\n  private let two = \"2\"\n  func go() -> [String] { [#\"a \\(two) \\#(one)\"#] }\n}", ["Gen.go -> Gen.one"]],
   ],
 };
 
@@ -197,4 +212,18 @@ it('one value that can\'t be followed does not stop the others', () => {
   expect(resolveTokens([file], tmpdir())).toMatchObject({ added: 1, failed: 1 });
   expect(file.edges.map(edge => edge.target)).toEqual(['a.rs::help']);
   expect(file.symbols[1].metadata?.possibleUses).toBe(1);
+});
+
+it('the same links come from files with Windows line ends', async () => {
+  const code = '#define TWICE(x) \\\n  ((x) * 2)\n#define RUN run\nstatic int run(int a) { return TWICE(a); }\nint main(void) { return RUN(1); }\n';
+  const graphs = [];
+  for (const source of [code, code.replaceAll('\n', '\r\n')]) {
+    const root = mkdtempSync(join(tmpdir(), 'depwire-lines-'));
+    roots.push(root);
+    writeFileSync(join(root, 'main.c'), source);
+    const graph = buildGraph(await parseProject(root, { useCache: false }), root);
+    graphs.push({ edges: graph.mapEdges((_, attributes, from, to) => [from, to, attributes.kind, attributes.line]), nodes: graph.mapNodes((id, attributes) => [id, attributes.startLine, attributes.endLine]) });
+  }
+  expect(graphs[0].edges.length).toBeGreaterThan(2);
+  expect(graphs[1]).toEqual(graphs[0]);
 });

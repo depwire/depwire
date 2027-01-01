@@ -103,10 +103,18 @@ class Resolver {
 
   constructor(private readonly files: ParsedFile[], private readonly language: TokenLanguage, private readonly projectRoot: string) {
     for (const file of files) this.byPath.set(file.filePath, file);
-    for (const file of files) this.facts.set(file.filePath, file.tokens!);
+    for (const file of files) this.facts.set(file.filePath, this.withInlineModules(file));
     for (const file of files) this.indexSymbols(file);
     if (this.is('swift')) for (const file of files) this.indexExtensions(file);
     for (const file of files) this.indexClassFacts(file);
+  }
+
+  /** In `mod os { use super::unix::Data; }` of Rust, `super` is the file itself. */
+  private withInlineModules(file: ParsedFile): TokenFacts {
+    const facts = file.tokens!;
+    const inside = this.is('rust') ? file.symbols.filter(symbol => symbol.kind === 'module' && symbol.endLine > symbol.startLine) : [];
+    if (!inside.length) return facts;
+    return { ...facts, imports: facts.imports.map(item => item.path[0] === 'super' && inside.some(symbol => symbol.startLine <= item.line && item.line <= symbol.endLine) ? { ...item, path: item.path[1] === 'super' ? item.path.slice(1) : ['self', ...item.path.slice(1)] } : item) };
   }
 
   private is(a: string, b?: string, c?: string, d?: string, e?: string, f?: string, g?: string, h?: string): boolean {
@@ -144,6 +152,7 @@ class Resolver {
       if (same && same.exported !== symbol.exported) same.exported = symbol.exported = true;
       this.symbols.set(symbol.id, symbol);
       const path = pathOf(symbol);
+      if (this.is('rust')) { const list = this.byName.get(symbol.name); if (list) list.push(symbol); else this.byName.set(symbol.name, [symbol]); }
       this.known.add(path.at(-1)!.replace(/^self\./, ''));
       if (path.length > 1) members.push(symbol);
       if (symbol.name.endsWith('+ext')) continue;
@@ -398,15 +407,20 @@ class Resolver {
   }
 
   private addExports(file: string, result: Set<string>): void {
-    for (const edge of this.byPath.get(file)?.edges ?? []) {
-      const target = edge.target.slice(0, edge.target.indexOf('::'));
-      if (edge.kind !== 'imports' || result.has(target) || !this.facts.has(target)) continue;
-      // What a file imports stays in it. What it exports goes on, and its parts belong to it.
-      if (!this.byPath.get(file)!.symbols.some(symbol => symbol.startLine === edge.line && /::(?:export|part):/.test(symbol.id))) continue;
-      result.add(target);
-      this.addExports(target, result);
-    }
+    for (const target of this.exportsOf(file)) if (!result.has(target)) { result.add(target); this.addExports(target, result); }
   }
+
+  /** What a file imports stays in it. What it exports goes on, and its parts belong to it. */
+  private exportsOf(file: string): string[] {
+    const known = this.exported.get(file);
+    if (known) return known;
+    const { symbols, edges } = this.byPath.get(file)!;
+    const lines = new Set(symbols.filter(symbol => /::(?:export|part):/.test(symbol.id)).map(symbol => symbol.startLine));
+    const result = lines.size ? edges.filter(edge => edge.kind === 'imports' && lines.has(edge.line!)).map(edge => edge.target.slice(0, edge.target.indexOf('::'))).filter(target => this.facts.has(target)) : [];
+    this.exported.set(file, result);
+    return result;
+  }
+  private readonly exported = new Map<string, string[]>();
 
   /** The files that are, or are in, a package, namespace, module or folder with this path. */
   private filesNamed(path: string[], from: string): Set<string> {
@@ -803,6 +817,7 @@ class Resolver {
     for (const folder of ['', ...this.folders]) {
       const path = join(this.projectRoot, folder, 'Cargo.toml');
       if (!existsSync(path)) continue;
+      this.cargo.add(folder);
       for (const match of readFileSync(path, 'utf8').matchAll(/^\s*path\s*=\s*"([^"]+\.rs)"/gm)) {
         const file = posix.normalize(posix.join(folder, match[1]));
         if (this.facts.has(file) && !this.starts.has(folderOf(file))) this.starts.set(folderOf(file), file);
@@ -811,6 +826,8 @@ class Resolver {
     return this.starts;
   }
   private starts: Map<string, string> | undefined;
+  /** The folders with a Cargo.toml. */
+  private readonly cargo = new Set<string>();
 
   private moduleOf(file: string): { root: string; path: string[] } {
     const known = this.modules.get(file);
@@ -832,11 +849,31 @@ class Resolver {
       if (path.at(-1) === 'mod') path.pop();
       return { root: folder, path };
     }
-    const top = Math.max(...['src', 'tests', 'benches', 'examples'].map(name => parts.lastIndexOf(name, parts.length - 2)));
+    this.programs();
+    let top = parts.length - 2;
+    // `src/runtime/tests/` is a module, and `tests/` next to Cargo.toml holds programs.
+    while (top >= 0 && parts[top] !== 'src' && !(['tests', 'benches', 'examples'].includes(parts[top]) && (this.cargo.has(parts.slice(0, top).join('/')) || !parts.slice(0, top).includes('src')))) top--;
     const path = parts.slice(top + 1);
     if (path.at(-1) === 'mod' || (path.length === 1 && (['lib', 'main'].includes(path[0]) || parts[top] !== 'src'))) path.pop();
     return { root: parts.slice(0, top + 1).join('/'), path };
   }
+
+  /** The files of `#[path = "unix.rs"] mod imp;`, by name. */
+  private namedModules(file: string): Map<string, string[]> {
+    const known = this.namedIn.get(file);
+    if (known) return known;
+    const result = new Map<string, string[]>();
+    for (const [name, path] of this.facts.get(file)!.modules ?? []) {
+      const target = posix.normalize(posix.join(folderOf(file), path));
+      if (this.facts.has(target)) result.set(name, [...result.get(name) ?? [], target]);
+    }
+    for (const files of result.values()) if (files.length > 1) for (const target of files) this.standIns.set(target, files);
+    this.namedIn.set(file, result);
+    return result;
+  }
+  private readonly namedIn = new Map<string, Map<string, string[]>>();
+  /** Files that take each other's place, in other kinds of build. */
+  private readonly standIns = new Map<string, string[]>();
 
   private moduleFile(root: string, path: string[], from: string): string | undefined {
     const base = [root, ...path].filter(Boolean).join('/');
@@ -848,7 +885,7 @@ class Resolver {
   }
 
   /** The file of a module path, with the names that are left: `a::Type::new` leaves the last two. */
-  private module(file: string, path: string[]): { file: string; rest: string[] } | 'outside' | undefined {
+  private module(file: string, path: string[], steps = 0): { file: string; rest: string[] } | 'outside' | undefined {
     const own = this.moduleOf(file);
     let root = own.root;
     let at: string[];
@@ -858,8 +895,11 @@ class Resolver {
       at = [...own.path];
       while (rest[0] === 'self' || rest[0] === 'super') { if (rest[0] === 'super') at.pop(); rest = rest.slice(1); }
     } else {
-      const inside = this.moduleFile(root, [...own.path, path[0]], file);
+      const inside = this.namedModules(file).get(path[0])?.[0] ?? this.moduleFile(root, [...own.path, path[0]], file);
       const crate = this.crateNames().get(path[0]);
+      // `use task::spawn` after `use crate::runtime::task`.
+      const given = !inside && steps < 5 ? this.importsOf(file).get(path[0]) : undefined;
+      if (given && given.path[0] !== path[0]) return this.module(file, [...given.path, ...path.slice(1)], steps + 1);
       if (inside) at = [...own.path];
       else if (crate) { root = crate; at = []; rest = path.slice(1); }
       else if (this.moduleFile(root, [path[0]], file)) at = [];
@@ -867,6 +907,8 @@ class Resolver {
     }
     let result = this.moduleFile(root, at, file);
     while (rest.length) {
+      const named = result && this.namedModules(result).get(rest[0])?.[0];
+      if (named) { ({ root, path: at } = this.moduleOf(named)); at = [...at]; rest = rest.slice(1); result = named; continue; }
       const next = this.moduleFile(root, [...at, rest[0]], file);
       if (!next) break;
       at.push(rest[0]);
@@ -897,10 +939,25 @@ class Resolver {
         const found = parent && parent !== 'outside' && !parent.rest.length && parent.file !== place.file ? this.findInModule(parent.file, path.at(-1)!, new Set(seen)) : [];
         if (found !== 'outside') result.push(...found.filter(symbol => symbol.kind !== 'module'));
       }
+      if (place && place.file === file && path.length > 1 && !item.all) {
+        // `pub use inner::Inner`, where `mod inner { ... }` stands in this file, perhaps once for each kind of build.
+        const around = new Set(this.byPath.get(file)!.symbols.filter(symbol => symbol.kind === 'module').map(symbol => symbol.name));
+        const wanted = place.rest.filter((part, index) => index === place.rest.length - 1 || !around.has(part)).join('.');
+        const inside = place.rest.length > 1 && around.has(place.rest[0]) ? (this.top.get(path.at(-1)!) ?? []).filter(symbol => symbol.filePath === file && symbol.kind !== 'module' && pathOf(symbol).join('.') === wanted) : [];
+        if (inside.length) { result.push(...inside); continue; }
+      }
       if (!place || !place.rest.length || (place.file === file && place.rest.length === path.length && item.alias === name)) continue;
       const found = place.rest.length > 1 ? this.memberSymbols(place.file, place.rest, seen) : this.findInModule(place.file, place.rest[0], new Set(seen));
       if (found !== 'outside') result.push(...found);
-      if (found.length && !item.maybe && !item.all) return found;
+      if (found === 'outside' || !found.length || item.maybe || item.all) continue;
+      // Another `use` of this name can be for another kind of build, or for one function.
+      for (const other of this.facts.get(file)!.imports) {
+        if (other === item || other.all || other.alias !== name || other.path.join() === item.path.join()) continue;
+        const there = this.module(file, other.path);
+        const more = there && there !== 'outside' && there.file !== file && there.rest.length === 1 ? this.findInModule(there.file, there.rest[0], new Set(seen)) : [];
+        for (const symbol of more === 'outside' ? [] : more) if (!found.includes(symbol)) this.addPossible(symbol.id, this.place.source || `${file}::__file__`, this.place.line || other.line);
+      }
+      return found;
     }
     return result.length ? [...new Set(result)] : isOutside ? 'outside' : own;
   }
@@ -925,14 +982,80 @@ class Resolver {
 
   /** `Kind::First` in a use, or a name in a module that is written inside the file. */
   private memberSymbols(file: string, path: string[], seen: Set<string>): SymbolNode[] {
-    const found = (this.top.get(path.at(-1)!) ?? []).filter(symbol => symbol.filePath === file);
-    return found.length ? found : path.length > 2 ? [] : (() => { const last = this.findInModule(file, path.at(-1)!, new Set(seen)); return last === 'outside' ? [] : last; })();
+    const name = path.at(-1)!;
+    const found = (this.top.get(name) ?? []).filter(symbol => symbol.filePath === file);
+    if (found.length || path.length > 2) return found;
+    const last = this.findInModule(file, name, new Set(seen));
+    if (last !== 'outside' && last.length) return last;
+    // `loom::sys::count`, where loom has `use self::std::*`, and std.rs has `mod sys { ... }`.
+    return this.facts.get(file)!.imports.filter(item => item.all).flatMap(item => {
+      const place = this.module(file, item.path);
+      if (!place || place === 'outside' || place.rest.length || place.file === file) return [];
+      const ranges = this.byPath.get(place.file)!.symbols.filter(symbol => symbol.kind === 'module' && symbol.name === path[0]);
+      return (this.top.get(name) ?? []).filter(symbol => symbol.filePath === place.file && ranges.some(range => range.startLine < symbol.startLine && symbol.startLine <= range.endLine));
+    });
   }
 
-  /** A `static` function in C can only be used in its own file. */
+  /**
+   * Whether this file can use the symbol without a path. In C a function or a variable that is not
+   * `static` can be declared anywhere. All else has to come by `#include`.
+   */
   private canReach(symbol: SymbolNode, file: string): boolean {
-    return !(this.language.privateFunctions && symbol.kind === 'function' && !symbol.exported) || /\.h\w*$/.test(symbol.filePath) || this.includedBy(file).has(symbol.filePath);
+    if (!this.is('cpp') || symbol.filePath === file) return true;
+    const isLinked = symbol.exported && (isFunction(symbol) || symbol.kind === 'variable') && !this.macros.has(symbol.id) && C_SOURCE.test(symbol.filePath);
+    return isLinked || this.includedBy(file).has(symbol.filePath) || this.isIncludedWith(file, symbol.filePath);
   }
+
+  /** The same for what was found through a class, which can have parts in files that are not included here. */
+  private isInSight(id: string, file: string): boolean {
+    const symbol = this.symbols.get(id)!;
+    const parts = symbol.filePath === file ? undefined : this.memberOf.get(id)?.symbols;
+    if (!parts?.length) return this.canReach(symbol, file);
+    // The body of `Shape::area` stands in another file than the class.
+    const near = parts.filter(part => part.filePath === symbol.filePath);
+    return (near.length ? near : parts).some(part => this.canReach(part, file));
+  }
+
+  /** A header can use what a file includes next to it. */
+  private isIncludedWith(file: string, other: string): boolean {
+    if (!this.includers) {
+      this.includers = new Map();
+      for (const from of this.facts.keys()) for (const to of this.includedBy(from)) { const list = this.includers.get(to); if (list) list.add(from); else this.includers.set(to, new Set([from])); }
+    }
+    if (C_SOURCE.test(file)) return false;
+    const a = this.includers.get(file);
+    const b = this.includers.get(other);
+    if (!a || !b) return false;
+    let found = this.together.get(file);
+    if (!found) this.together.set(file, found = new Map());
+    const known = found.get(other);
+    if (known !== undefined) return known;
+    const result = a.size < b.size ? [...a].some(item => b.has(item)) : [...b].some(item => a.has(item));
+    found.set(other, result);
+    return result;
+  }
+  private includers: Map<string, Set<string>> | undefined;
+  private readonly together = new Map<string, Map<string, boolean>>();
+
+  /** The files that the `#include` lines of a file name. */
+  private includesOf(file: string): string[] {
+    if (!this.endings.size) for (const path of this.facts.keys()) { const name = path.slice(path.lastIndexOf('/') + 1); const list = this.endings.get(name); if (list) list.push(path); else this.endings.set(name, [path]); }
+    const result = new Set<string>();
+    for (const text of this.facts.get(file)!.includes ?? []) {
+      const path = text.slice(1).trim();
+      const beside = posix.join(folderOf(file), path);
+      if (text[0] === '"' && this.facts.has(beside)) { result.add(beside); continue; }
+      if (text[0] === '<' && C_HEADERS.test(path)) continue;
+      const end = `/${posix.normalize(path).replace(/^(?:\.\.\/)+/, '')}`;
+      const found = (this.endings.get(end.slice(end.lastIndexOf('/') + 1)) ?? []).filter(other => `/${other}`.endsWith(end));
+      // Of several headers with this name, the one that shares most folders with this file.
+      const shared = found.map(other => { const [a, b] = [file.split('/'), other.split('/')]; let size = 0; while (size < a.length && a[size] === b[size]) size++; return size; });
+      const most = Math.max(...shared);
+      found.forEach((other, index) => { if (shared[index] === most && other !== file) result.add(other); });
+    }
+    return [...result];
+  }
+  private readonly endings = new Map<string, string[]>();
 
   /** The files that a C file includes, also through others. */
   private includedBy(file: string): Set<string> {
@@ -942,15 +1065,13 @@ class Resolver {
     this.included.set(file, result);
     const waiting = [file];
     for (let next = waiting.pop(); next !== undefined; next = waiting.pop()) {
-      for (const edge of this.byPath.get(next)?.edges ?? []) {
-        const target = edge.target.slice(0, edge.target.indexOf('::'));
-        if (edge.kind !== 'imports' || result.has(target) || !this.facts.has(target)) continue;
-        result.add(target);
-        waiting.push(target);
-      }
+      let direct = this.direct.get(next);
+      if (!direct) { direct = this.includesOf(next); this.direct.set(next, direct); }
+      for (const target of direct) if (!result.has(target)) { result.add(target); waiting.push(target); }
     }
     return result;
   }
+  private readonly direct = new Map<string, string[]>();
   private readonly included = new Map<string, Set<string>>();
 
   /** When several files declare a name, the one in the same namespace or folder, if only one is. */
@@ -958,7 +1079,7 @@ class Resolver {
     if (symbols.length < 2) return symbols;
     const ids = new Set(symbols.map(symbol => pathOf(symbol).join('.')));
     // Two programs can each have a function with this name.
-    const isPlain = this.is('cpp') && symbols.every(symbol => symbol.kind === 'function' && !symbol.scope && symbol.filePath.endsWith('.c'));
+    const isPlain = this.is('cpp') && new Set(symbols.map(symbol => symbol.filePath)).size > 1;
     const isOne = ids.size === 1 && !isPlain && (this.is('ruby', 'cpp') || (this.is('csharp') && CLASSES.has(symbols[0].kind)));
     if (isOne) return symbols;
     const own = this.facts.get(file)!.packages;
@@ -1344,7 +1465,7 @@ class Resolver {
         const inner = this.type(object.file, object.parts.at(-1)!).flatMap(value => this.memberValue(file, value, name, isCalled));
         if (inner.length) return inner;
       }
-      const given = this.addedTo(object.name).flatMap(of => this.memberValue(file, { kind: 'object', of }, name, isCalled));
+      const given = this.addedTo(object.name).filter(of => this.membersOf(of, name).length || this.fieldsOf(of, name).length).flatMap(of => this.memberValue(file, { kind: 'object', of }, name, isCalled));
       if (given.length) return given;
       if (GIVES_SAME.has(name)) return [object, ...(GIVES_ITEM.has(name) && object.parts.length ? this.type(object.file, this.itemOf(object)) : [])];
       return GIVES_ITEM.has(name) && object.parts.length ? this.type(object.file, this.itemOf(object)) : [];
@@ -1395,8 +1516,18 @@ class Resolver {
 
   // ── Members ──────────────────────────────────────────────
 
-  private membersOf(known: Class, name: string, isOnClass = false, seen = new Set<Class>()): SymbolNode[] {
+  private membersOf(known: Class, name: string, isOnClass = false): SymbolNode[] {
     if (isOnClass && this.is('ruby')) return this.classMembers(known, name);
+    if (!this.isPlaced || this.finding || !known.bases.length) return this.findMembers(known, name, new Set());
+    let all = this.inherited.get(known);
+    if (!all) this.inherited.set(known, all = new Map());
+    let found = all.get(name);
+    if (!found) all.set(name, found = this.findMembers(known, name, new Set()));
+    return found;
+  }
+  private readonly inherited = new Map<Class, Map<string, SymbolNode[]>>();
+
+  private findMembers(known: Class, name: string, seen: Set<Class>): SymbolNode[] {
     if (seen.has(known)) return [];
     seen.add(known);
     const own = known.members.get(name) ?? (this.is('ruby') ? known.members.get(`@${name}`) : undefined);
@@ -1406,7 +1537,7 @@ class Resolver {
       return near.length ? near : own;
     }
     for (const base of [...this.companionsOf(known), ...this.bases(known).classes]) {
-      const found = this.membersOf(base, name, false, seen);
+      const found = this.findMembers(base, name, seen);
       if (found.length) return found;
     }
     return [];
@@ -1482,14 +1613,25 @@ class Resolver {
     return fit.length ? fit : inherited.length ? inherited : members;
   }
 
-  private addDerived(known: Class, name: string, result: Set<string>, size?: number, seen = new Set<Class>()): void {
+  private addDerived(known: Class, name: string, result: Set<string>, size?: number): void {
+    if (!this.derived.get(known)?.size) return;
+    const key = size === undefined ? name : `${name} ${size}`;
+    let all = this.derivedMembers.get(known);
+    if (!all) this.derivedMembers.set(known, all = new Map());
+    let found = this.isPlaced && !this.finding ? all.get(key) : undefined;
+    if (!found) { found = new Set(); this.findDerived(known, name, found, size, new Set()); all.set(key, found); }
+    for (const id of found) result.add(id);
+  }
+  private readonly derivedMembers = new Map<Class, Map<string, Set<string>>>();
+
+  private findDerived(known: Class, name: string, result: Set<string>, size: number | undefined, seen: Set<Class>): void {
     if (seen.has(known)) return;
     seen.add(known);
     for (const child of this.derived.get(known) ?? []) {
       for (const symbol of child.members.get(name) ?? []) if (this.takes(symbol, size)) result.add(symbol.id);
       // A Swift type can get what one protocol asks for from another base.
       if (this.is('swift') && !child.members.has(name)) for (const base of this.bases(child).classes) if (base !== known && !this.isKindOf(known, base)) for (const symbol of this.membersOf(base, name)) result.add(symbol.id);
-      this.addDerived(child, name, result, size, seen);
+      this.findDerived(child, name, result, size, seen);
     }
   }
 
@@ -1669,7 +1811,7 @@ class Resolver {
     this.indexDerived();
     let added = 0;
     for (const file of this.files) {
-      const facts = file.tokens!;
+      const facts = this.facts.get(file.filePath)!;
       for (const [id, line] of facts.open) this.addPossible(id, `${file.filePath}::__file__`, line);
       const links: SymbolEdge[] = [];
       for (const [source, line, chain, isCalled, size] of facts.uses) {
@@ -1681,13 +1823,35 @@ class Resolver {
           this.addPossible(`name ${chain[0] === 'member' || chain[0] === 'label' ? chain[2] : lastOf(chain[1] as string)}`, source, line);
           continue;
         }
-        for (const target of this.withConstructors(targets, isCalled)) {
+        const found = this.withConstructors(targets, isCalled);
+        if (this.is('cpp') && found.size) {
+          const far = [...found].filter(id => !this.isInSight(id, file.filePath));
+          for (const id of far) { found.delete(id); this.addPossible(id, source, line); }
+        }
+        for (const target of found) {
+          if (this.is('rust')) for (const twin of this.twinsOf(target)) if (!found.has(twin)) this.addPossible(twin, source, line);
           if (target === source || (this.is('go') && this.memberOf.has(source) && this.memberOf.get(source) === this.classOfSymbol.get(target))) continue;
           const kind = this.symbols.get(target)!.kind;
           links.push({ source, target, kind: isCalled ? 'calls' : CLASSES.has(kind) ? 'references-type' : 'references', filePath: file.filePath, line });
         }
       }
       for (const [id] of Object.entries(facts.classes)) this.addBaseLinks(id, links);
+      if (this.is('rust')) {
+        // `use shape::Kind::*` uses Kind.
+        for (const item of facts.imports) {
+          const place = item.path.length > 1 ? this.module(file.filePath, item.all ? item.path : item.path.slice(0, -1)) : undefined;
+          const found = place && place !== 'outside' && place.rest.length === 1 ? this.findInModule(place.file, place.rest[0]) : [];
+          for (const { id, kind } of found === 'outside' ? [] : found) if (CLASSES.has(kind)) links.push({ source: `${file.filePath}::__file__`, target: id, kind: 'references-type', filePath: file.filePath, line: item.line });
+        }
+      }
+      if (this.is('kotlin', 'java')) {
+        // `import shop.Names.first` uses Names.
+        for (const item of facts.imports) for (let size = item.all ? item.path.length : item.path.length - 1; size > 1 && this.classes.has(item.path[size - 1]); size--) {
+          const path = item.path.slice(0, size);
+          const found = this.is('kotlin') ? this.findKotlinPath(file.filePath, path) : this.findPath(file.filePath, path);
+          for (const { id, kind } of found) if (this.classOfSymbol.has(id)) links.push({ source: `${file.filePath}::__file__`, target: id, kind: CLASSES.has(kind) ? 'references-type' : 'references', filePath: file.filePath, line: item.line });
+        }
+      }
       // These were made from a name alone.
       file.edges = file.edges.filter(edge => !['calls', 'references'].includes(edge.kind));
       const pairs = new Set(file.edges.map(edge => `${edge.source}\n${edge.target}`));
@@ -1703,6 +1867,28 @@ class Resolver {
     if (this.is('go')) this.openTested();
     return { added, possible: this.markPossible(), failed: this.failed };
   }
+
+  /** In Rust, the same class or method in a file next to this one, such as `trace_mock.rs`: each kind of build can have its own. */
+  private twinsOf(id: string): string[] {
+    const known = this.twins.get(id);
+    if (known) return known;
+    const symbol = this.symbols.get(id)!;
+    const path = pathOf(symbol).join('.');
+    const folder = folderOf(symbol.filePath);
+    const files = this.standIns.get(symbol.filePath);
+    const isLoose = !path.includes('.') && !CLASSES.has(symbol.kind);
+    const result = isLoose && !files ? [] : (this.byName.get(symbol.name) ?? []).filter(other => {
+      if (other.filePath === symbol.filePath || pathOf(other).join('.') !== path) return false;
+      if (files?.includes(other.filePath)) return true;
+      if (isLoose || other.kind !== symbol.kind) return false;
+      const there = folderOf(other.filePath);
+      return there === folder || there.startsWith(`${folder}/`) || folder.startsWith(`${there}/`);
+    }).map(other => other.id);
+    this.twins.set(id, result);
+    return result;
+  }
+  private readonly byName = new Map<string, SymbolNode[]>();
+  private readonly twins = new Map<string, string[]>();
 
   /** `X(...)` and `new X` run the constructor of X as well. */
   private withConstructors(targets: Set<string>, isCalled: boolean): Set<string> {
@@ -1768,7 +1954,9 @@ class Resolver {
       const fits = (name: string, at: number): boolean => {
         if (at === parts.length) return !name;
         if (parts[at]) return name.startsWith(parts[at]) && fits(name.slice(parts[at].length), at + 1);
-        for (let size = 0; size <= name.length; size++) if ((words.has(name.slice(0, size)) || /^\d+$/.test(name.slice(0, size))) && fits(name.slice(size), at + 1)) return true;
+        const isPiece = (text: string): boolean => words.has(text) || /^\d+$/.test(text);
+        if (at === parts.length - 1) return isPiece(name);
+        for (let size = 0; size <= name.length; size++) if ((!parts[at + 1] || name.startsWith(parts[at + 1], size)) && isPiece(name.slice(0, size)) && fits(name.slice(size), at + 1)) return true;
         return false;
       };
       // A name that stands in the code by itself is no news.
@@ -1820,6 +2008,10 @@ class Resolver {
 
 /** `Outer.Inner.name` from the id of a symbol. */
 const paths = new WeakMap<SymbolNode, string[]>();
+/** Headers of the C library, which a project can also have a copy of. */
+const C_SOURCE = /\.(?:c|cc|cpp|cxx|c\+\+)$/i;
+const C_HEADERS = /^(?:assert|complex|ctype|errno|fenv|float|inttypes|iso646|limits|locale|math|setjmp|signal|stdalign|stdarg|stdatomic|stdbool|stddef|stdint|stdio|stdlib|stdnoreturn|string|strings|tgmath|threads|time|uchar|unistd|wchar|wctype|windows|winsock2|fcntl|poll|sys\/\w+|arpa\/\w+|netinet\/\w+)\.h$|^\w+$/;
+
 function pathOf(symbol: SymbolNode): string[] {
   let path = paths.get(symbol);
   if (!path) paths.set(symbol, path = readPath(symbol));

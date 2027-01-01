@@ -67,6 +67,10 @@ export interface TokenFacts {
   sizes?: Record<string, number>;
   /** In C, the symbols that a `#define` makes. */
   macros?: string[];
+  /** In C, the paths in its `#include` lines, as they are written, with their `"` or `<`. */
+  includes?: string[];
+  /** In Rust, `#[path = "unix.rs"] mod imp;`, where each kind of build can have its own. */
+  modules?: Array<[name: string, path: string]>;
   /** In languages where a class and its parent can have different functions with one name. */
   overloads?: Record<string, Overload[]>;
   /** In Swift, the label and the type of each parameter, and the text of a function type. */

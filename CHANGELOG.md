@@ -24,6 +24,10 @@
   Ruby, where nothing has a type.
 - A TypeScript class that fits an interface without `implements` gets a possible
   use when a method of that interface is called.
+- In C and C++, a name from a file that no `#include` reaches is no longer a
+  link, only a possible use.
+- Files with Windows line ends give the same graph as files with Linux ones.
+  Before, routes and macros over several lines could be read differently.
 - Route definitions such as `itemRoutes.get('/', auth, handler)` were read as
   requests, which made links between servers that never talk to each other.
   Requests to an address in a variable, such as `` fetch(`${API_URL}/users`) ``,

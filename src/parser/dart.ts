@@ -32,6 +32,7 @@ function parseDartFileUnchecked(
   sourceCode: string,
   projectRoot: string
 ): ParsedFile {
+  folders.clear();
   // Handle pubspec.yaml (dependency manifest)
   if (basename(filePath) === 'pubspec.yaml') {
     return parsePubspec(filePath, sourceCode, projectRoot);
@@ -251,6 +252,9 @@ function parsePubspec(
 
 // ─── Helpers ──────────────────────────────────────────────────
 
+/** What `packageFolder` found for the file that is being read. */
+const folders = new Map<string, string | null>();
+
 /** The folder of a package of this project: the nearest one up, or one beside or below those. */
 function packageFolder(name: string, from: string, projectRoot: string): string | null {
   for (let dir = from; ; dir = dirname(dir)) {
@@ -270,7 +274,8 @@ function resolveDartImport(importPath: string, currentFile: string, projectRoot:
   const dir = dirname(join(projectRoot, currentFile));
   const inPackage = /^package:([^/]+)\/(.+)$/.exec(importPath);
   if (inPackage) {
-    const folder = packageFolder(inPackage[1], dir, projectRoot);
+    if (!folders.has(inPackage[1])) folders.set(inPackage[1], packageFolder(inPackage[1], dir, projectRoot));
+    const folder = folders.get(inPackage[1]);
     const target = folder && join(folder, 'lib', inPackage[2]);
     return target && existsSync(target) ? canonicalPath(target, projectRoot) : null;
   }

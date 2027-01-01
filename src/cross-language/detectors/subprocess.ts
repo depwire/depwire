@@ -150,7 +150,7 @@ export function detectSubprocessEdges(
 
     let source: string;
     try {
-      source = readFileSync(fullPath, 'utf-8');
+      source = readFileSync(fullPath, 'utf-8').replaceAll('\r\n', '\n');
     } catch {
       continue;
     }

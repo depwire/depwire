@@ -1,4 +1,4 @@
-import { hideMacroWords } from './c-macros.js';
+import { hideCppWraps, hideMacroWords } from './c-macros.js';
 import { withSyntaxErrors } from './syntax-errors.js';
 import { canonicalPath } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -21,7 +21,7 @@ export function parseCFile(
   projectRoot: string
 ): ParsedFile {
   const parser = getParser('c');
-  const tree = parser.parse(hideMacroWords(sourceCode), null, { bufferSize: 1024 * 1024 });
+  const tree = parser.parse(hideMacroWords(hideCppWraps(sourceCode)), null, { bufferSize: 1024 * 1024 });
   
   const context: Context = {
     filePath,
@@ -97,7 +97,11 @@ function processFunctionDefinition(node: Parser.SyntaxNode, context: Context): v
   const nameNode = declarator.type === 'parenthesized_declarator' && type?.type === 'type_identifier' ? type : extractFunctionName(declarator);
   if (!nameNode) return;
   
-  const name = nodeText(nameNode, context);
+  // `static FREE_FUNC(my_free) {`, where a macro writes the rest of the declaration.
+  const block = node.childForFieldName('body');
+  const isAll = block && !context.sourceCode.slice(declarator.endIndex, block.startIndex).trim();
+  const given = isAll && /^[A-Z][A-Z\d]*_[A-Z\d_]+$/.test(nodeText(nameNode, context)) ? /^[^(]*\(\s*([A-Za-z_]\w*)\s*\)$/.exec(nodeText(declarator, context))?.[1] : undefined;
+  const name = given && given !== 'void' ? given : nodeText(nameNode, context);
   const exported = !hasStorageClass(node, 'static', context);
   
   const symbolId = `${context.filePath}::${name}`;
@@ -410,7 +414,8 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
 
 function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context: Context): string | null {
   // In `table[kRows][kColumns]` the names between the brackets are sizes.
-  if (declarator.type === 'array_declarator') {
+  // In `(*done)(int) = finish` the name comes before the `=`.
+  if (['array_declarator', 'init_declarator', 'function_declarator'].includes(declarator.type)) {
     const inner = declarator.childForFieldName('declarator');
     return inner && extractIdentifierFromDeclarator(inner, context);
   }

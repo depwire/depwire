@@ -200,7 +200,8 @@ async function readProject(
       
       // fullPath validated via resolve().startsWith() containment check above
       const content = readFileSync(fullPath);
-      const sourceCode = content.toString('utf-8');
+      // Windows line ends read as Linux ones, so that the same code gives the same graph on both.
+      const sourceCode = content.toString('utf-8').replaceAll('\r\n', '\n');
 
       const parser = getParserForFile(file, sourceCode);
       if (!parser) {

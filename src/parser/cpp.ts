@@ -428,7 +428,7 @@ function processDeclaration(node: Parser.SyntaxNode, context: Context): void {
   }
 
   const name = extractIdentifierFromDeclarator(declarator, context);
-  if (!name) return;
+  if (!name || name === 'static_assert') return;
 
   const isStatic = hasStorageClass(node, 'static', context);
   const isConst = nodeText(node, context).includes('const');
@@ -1026,7 +1026,8 @@ function extractFunctionName(declarator: Parser.SyntaxNode): Parser.SyntaxNode |
 
 function extractIdentifierFromDeclarator(declarator: Parser.SyntaxNode, context: Context): string | null {
   // In `table[kRows][kColumns]` the names between the brackets are sizes.
-  if (declarator.type === 'array_declarator') {
+  // In `(*done)(int) = finish` the name comes before the `=`.
+  if (['array_declarator', 'init_declarator', 'function_declarator'].includes(declarator.type)) {
     const inner = declarator.childForFieldName('declarator');
     return inner && extractIdentifierFromDeclarator(inner, context);
   }
