@@ -105,6 +105,7 @@ export function findDeadSymbols(
     excludedByTypeDeclaration: 0,
     excludedByDefaultExport: 0,
     excludedByFrameworkDir: 0,
+    excludedByPossibleUse: 0,
   };
 
   const packageEntryPoints = getPackageEntryPoints(projectRoot);
@@ -182,6 +183,14 @@ export function findDeadSymbols(
       
       const exclusionReason = shouldExclude(attrs, context, includeTests, packageEntryPoints, includeFixtures, frameworkMarkers);
       
+      // A name used on something that could not be followed, or a function written as a value
+      // and handed on, may be in use. That is not enough to call it dead.
+      if (!exclusionReason && (attrs.metadata?.possibleUses || attrs.metadata?.functionValue)) {
+        stats.excludedByPossibleUse++;
+        if (funnel) funnel.exclusionByReason.possible = (funnel.exclusionByReason.possible || 0) + 1;
+        continue;
+      }
+
       if (exclusionReason) {
         switch (exclusionReason) {
           case "test": stats.excludedByTestFile++; break;
@@ -221,6 +230,7 @@ export function findDeadSymbols(
     console.log(`Excluded by type declaration: ${stats.excludedByTypeDeclaration}`);
     console.log(`Excluded by default export: ${stats.excludedByDefaultExport}`);
     console.log(`Excluded by framework dir: ${stats.excludedByFrameworkDir}`);
+    console.log(`Excluded by possible use: ${stats.excludedByPossibleUse}`);
     console.log(`Remaining dead symbols: ${deadSymbols.length}\n`);
   }
 

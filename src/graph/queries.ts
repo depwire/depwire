@@ -36,6 +36,12 @@ export interface SymbolMatch {
   dependentCount: number;
 }
 
+/** Uses of a symbol's name on something Depwire could not follow. They may be uses of the symbol. */
+export function possibleUsesOf(graph: DirectedGraph, id: string): { possibleUses?: { count: number; places: Array<{ source: string; line: number }> } } {
+  const metadata = graph.getNodeAttribute(id, 'metadata');
+  return metadata?.possibleUses ? { possibleUses: { count: metadata.possibleUses, places: metadata.possibleUseSites ?? [] } } : {};
+}
+
 /**
  * Find symbols by name or full ID.
  * - If query contains "::", does exact match on node ID

@@ -2,6 +2,7 @@ import { withSyntaxErrors, collectSyntaxIssues, type SyntaxRecovery } from './sy
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, SymbolKind, EdgeKind, LanguageParser, UnresolvedImport, UnresolvedCall, UnresolvedCallReason, UnresolvedTypeRef, UnresolvedTypeRefReason, PendingSuperCall, PendingNamespaceCall, NonCodeDependency, ReExportSite } from './types.js';
 import { resolveImportPath, classifyUnresolvedImport } from './resolver.js';
+import { collectUsage } from './usage-collector.js';
 import { commonJSExportTarget, isModuleExports, hasConditionalAncestor } from './commonjs.js';
 
 interface Context {
@@ -88,8 +89,12 @@ export function parseTypeScriptFile(
   resolveUnresolvedCallEdges(context);
   resolvePendingTypeReferences(context);
   
+  const usage = collectUsage(tree!.rootNode, filePath, context.symbols,
+    specifier => resolveImportPath(specifier, filePath, projectRoot));
+
   return withSyntaxErrors({
     filePath,
+    usage,
     symbols: context.symbols,
     edges: context.edges,
     unresolvedImports: context.unresolvedImports,
@@ -188,11 +193,8 @@ function walkNodeContents(node: any, context: Context): void {
   if (handledChildren) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child) {
-      walkNode(child, context);
-    }
+  for (const child of node.children) {
+    if (child) walkNode(child, context);
   }
 }
 
@@ -210,6 +212,7 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
   
   switch (type) {
     case 'function_declaration':
+    case 'generator_function_declaration':
       processFunctionDeclaration(node, context);
       return true;
     case 'class_declaration':
@@ -865,11 +868,24 @@ function processNamespaceDeclaration(node: Parser.SyntaxNode, context: Context):
   context.currentScope.splice(context.currentScope.length - parts.length, parts.length);
 }
 
+/** Whether a function signature is followed by the function it is an overload of. */
+function hasImplementation(node: Parser.SyntaxNode, name: string): boolean {
+  const statement = node.parent?.type === 'export_statement' ? node.parent : node;
+  for (let next = statement.nextNamedSibling; next; next = next.nextNamedSibling) {
+    if (next.type === 'comment') continue;
+    const declaration = next.type === 'export_statement' ? next.childForFieldName('declaration') : next;
+    if (declaration?.childForFieldName('name')?.text !== name) return false;
+    if (declaration.type !== 'function_signature') return /^(?:generator_)?function_declaration$/.test(declaration.type);
+  }
+  return false;
+}
+
 function processFunctionSignature(node: Parser.SyntaxNode, context: Context): void {
   const nameNode = node.childForFieldName('name');
   if (!nameNode) return;
   const symbolId = `${context.filePath}::${qualifyName(nameNode.text, context)}`;
-  pushSymbol(context, {
+  // An overload is not a function of its own. The one with the body, below it, is the symbol.
+  if (!hasImplementation(node, nameNode.text)) pushSymbol(context, {
     id: symbolId,
     name: nameNode.text,
     kind: 'function',

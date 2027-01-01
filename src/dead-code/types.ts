@@ -31,6 +31,8 @@ export interface DeadCodeReport {
     medium: number;
     low: number;
   };
+  /** Symbols left out because they may be in use, which could not be proven. */
+  possiblyUsed: number;
   symbols: DeadSymbol[];
 }
 
@@ -56,4 +58,6 @@ export interface ExclusionStats {
   excludedByTypeDeclaration: number;
   excludedByDefaultExport: number;
   excludedByFrameworkDir: number;
+  /** May be in use: its name is used on something that could not be followed. */
+  excludedByPossibleUse: number;
 }

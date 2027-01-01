@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- **Uses that were missing in TypeScript and JavaScript are now found.** Depwire
+  follows a name to what it stands for: functions passed as values, methods
+  called through a typed parameter, field, variable or return value, interfaces,
+  re-exports, CommonJS exports such as `exports = module.exports = create`, and
+  types written in comments. Functions set on an object, such as
+  `app.use = function`, are now symbols (#52).
+- An overloaded function is one symbol, at its body, and generator functions are
+  symbols.
+
+### Added
+- **Possible uses.** When code uses a name on something whose type is not known,
+  or builds the name at run time as in `this[name]()`, Depwire no longer stays
+  silent. `get_symbol_info`, `get_dependents` and
+  `impact_analysis` list these places as `possibleUses`. `find_dead_code` leaves
+  such symbols out and counts them in `possiblyUsed`.
+
+### Changed
+- Projects in TypeScript and JavaScript show more symbols and links than before,
+  and far less dead code, so health results can change.
+- Reading a project without a saved cache takes longer, 1.1 to 1.5 times in the
+  projects measured.
+- RESOLUTION_VERSION 15 → 16: saved parse caches are rebuilt once.
+  `formatVersion` stays 2.
+
 ## [1.29.5] - 2026-12-31
 
 ### Fixed

@@ -19,7 +19,7 @@ export function analyzeDeadCode(
     debug: options.debug || false,
   };
 
-  const { symbols: rawDeadSymbols } = findDeadSymbols(
+  const { symbols: rawDeadSymbols, stats } = findDeadSymbols(
     graph, 
     projectRoot, 
     opts.includeTests,
@@ -51,6 +51,7 @@ export function analyzeDeadCode(
     deadSymbols: filteredSymbols.length,
     deadPercentage: (filteredSymbols.length / totalSymbols) * 100,
     byConfidence,
+    possiblyUsed: stats.excludedByPossibleUse,
     symbols: filteredSymbols,
   };
 

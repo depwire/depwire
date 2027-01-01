@@ -55,6 +55,8 @@ function extractHttpCalls(source: string, filePath: string): HttpCall[] {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    // Nearly every line has none of the calls below.
+    if (!/fetch|\.\s*(?:get|post|put|delete|patch)\s*\(/i.test(line)) continue;
 
     // fetch calls: fetch('/api/...') or fetch(`/api/...`)
     const fetchMatch = line.match(/fetch\s*\(\s*(['"`])([^'"`]+)\1/);

@@ -3,6 +3,8 @@ import { canonicalPath, isWithinRoot } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser, UnresolvedCall, UnresolvedImport, NonCodeDependency } from './types.js';
 import { isModuleExports as sharedIsModuleExports, commonJSExportTarget as sharedCommonJSExportTarget, hasConditionalAncestor } from './commonjs.js';
+import { resolveImportPath } from './resolver.js';
+import { collectUsage } from './usage-collector.js';
 import { existsSync, statSync } from 'fs';
 import { join, dirname, extname, resolve } from 'path';
 
@@ -61,8 +63,12 @@ export function parseJavaScriptFile(
   }
   resolvePendingReferences(context);
   
+  const usage = collectUsage(tree!.rootNode, filePath, context.symbols, specifier =>
+    resolveJavaScriptImport(specifier, filePath, projectRoot) ?? resolveImportPath(specifier, filePath, projectRoot));
+
   return withSyntaxErrors({
     filePath,
+    usage,
     symbols: context.symbols,
     edges: context.edges,
     ...(context.unresolvedCalls.length ? { unresolvedCalls: context.unresolvedCalls } : {}),
@@ -96,11 +102,8 @@ function walkNodeContents(node: Parser.SyntaxNode, context: Context): void {
   if (handledChildren) return;
   
   // Recursively process children
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
-    if (child) {
-      walkNode(child, context);
-    }
+  for (const child of node.children) {
+    if (child) walkNode(child, context);
   }
 }
 
@@ -114,12 +117,15 @@ function processNode(node: Parser.SyntaxNode, context: Context): boolean {
   
   switch (type) {
     case 'function_declaration':
+    case 'generator_function_declaration':
       processFunctionDeclaration(node, context);
       return true;
     case 'class_declaration':
       processClassDeclaration(node, context);
       return true;
     case 'method_definition':
+      // A method of an object is not a name in scope. usage-collector.ts gives it a symbol.
+      if (node.parent?.type === 'object') return false;
       processMethodDefinition(node, context);
       return true;
     case 'lexical_declaration':
@@ -648,9 +654,9 @@ function processCallExpression(node: Parser.SyntaxNode, context: Context): void 
   } else if (functionNode.type === 'member_expression') {
     const property = functionNode.childForFieldName('property');
     const receiver = functionNode.childForFieldName('object');
-    const currentClass = context.currentScope.find(scope =>
-      context.symbols.some(s => s.id === `${context.filePath}::${scope}` && s.kind === 'class'));
-    if (!property || !receiver || nodeText(receiver, context) !== 'this' || !currentClass) {
+    const currentClass = property && receiver && nodeText(receiver, context) === 'this' ? context.currentScope.find(scope =>
+      context.symbols.some(s => s.id === `${context.filePath}::${scope}` && s.kind === 'class')) : undefined;
+    if (!property || !currentClass) {
       context.unresolvedCalls.push({ fromFile: context.filePath, callee: nodeText(functionNode, context), reason: 'unresolvable-receiver' });
       return;
     }
@@ -680,11 +686,12 @@ function processCallExpression(node: Parser.SyntaxNode, context: Context): void 
 }
 
 function hasUnmodeledParameter(node: Parser.SyntaxNode, name: string, context: Context): boolean {
+  const named = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
   let parent = node.parent;
   while (parent && parent.type !== 'program') {
-    if (['function_declaration', 'function_expression', 'arrow_function', 'method_definition'].includes(parent.type)) {
+    if (['function_declaration', 'generator_function_declaration', 'function_expression', 'arrow_function', 'method_definition'].includes(parent.type)) {
       const params = parent.childForFieldName('parameters');
-      if (params && new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(nodeText(params, context))) return true;
+      if (params && named.test(nodeText(params, context))) return true;
     }
     parent = parent.parent;
   }
@@ -872,6 +879,7 @@ function isExported(node: Parser.SyntaxNode | null): boolean {
       current.type === 'statement_block'
       || current.type === 'class_body'
       || current.type === 'function_declaration'
+      || current.type === 'generator_function_declaration'
       || current.type === 'arrow_function'
       || current.type === 'function_expression'
     ) return false;

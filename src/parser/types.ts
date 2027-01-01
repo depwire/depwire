@@ -1,3 +1,5 @@
+import type { FileUsage } from './usage-model.js';
+
 export type SymbolKind =
   | 'function'
   | 'class'
@@ -221,6 +223,8 @@ export interface ParsedFile {
   pendingNamespaceCalls?: PendingNamespaceCall[];
   /** Type-position names rejected because no project symbol could be proven. */
   unresolvedTypeRefs?: UnresolvedTypeRef[];
+  /** Names, values and uses, followed across files by usage-resolver.ts. */
+  usage?: FileUsage;
   /** Edges rejected during project-wide target validation. */
   unresolvedEdges?: UnresolvedEdge[];
   /**

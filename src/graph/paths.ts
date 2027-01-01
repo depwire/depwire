@@ -4,6 +4,8 @@
  * Case is preserved: case folding would merge distinct files on POSIX systems.
  */
 function clean(value: string): string {
+  // Nearly every path is clean already.
+  if (!/\\|\/\/|(?:^|\/)\.{1,2}(?:\/|$)|.\/$/.test(value)) return value;
   const text = value.replace(/\\/g, '/');
   const prefix = text.startsWith('//') ? '//' : text.startsWith('/') ? '/' : '';
   const parts: string[] = [];

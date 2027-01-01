@@ -22,6 +22,10 @@ export function displayDeadCodeReport(
       `(${chalk.red(high)} high, ${chalk.yellow(medium)} medium, ${chalk.gray(low)} low confidence)\n`
   );
 
+  if (report.possiblyUsed) {
+    console.log(chalk.gray(`${report.possiblyUsed} more may be in use, which could not be proven, so they are not listed\n`));
+  }
+
   const symbolsByConfidence = groupByConfidence(report.symbols);
 
   if (symbolsByConfidence.high.length > 0) {

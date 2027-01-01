@@ -19,7 +19,7 @@ export function serializeGraph(
 }
 
 export {
-  findSymbols,
+  findSymbols, possibleUsesOf,
   getFileSummary,
   getAffectedFiles,
   getImpact,

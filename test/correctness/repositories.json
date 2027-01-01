@@ -2,41 +2,105 @@
   "depwire": {
     "commit": "3d54e6216cb46ceeb34fe759ce3b762a4401b169",
     "highDeadCode": {
-      "checked": 25,
-      "reallyUsed": 21,
+      "checked": 3,
+      "reallyUsed": 0,
       "notChecked": 0
     },
+    "functions": {
+      "real": 1104,
+      "known": 1104
+    },
     "functionLinks": {
-      "real": 2111,
-      "found": 2032
+      "real": 2142,
+      "found": 2140
     },
     "fileLevelLinks": {
-      "real": 286,
-      "found": 240
+      "real": 300,
+      "found": 299
     },
     "reportedLinks": {
-      "checked": 2429,
-      "wrong": 0
+      "checked": 3363,
+      "wrong": 0,
+      "notChecked": 0
+    },
+    "wrongAnswers": {
+      "deadButUsed": [],
+      "notChecked": [],
+      "unknownFunctions": [],
+      "missingLinks": [
+        "test/mcp-live-graph.test.ts::$o0.getParserForFile -> src/parser/detect.ts::getParserForFile",
+        "test/parse-errors.test.ts::$o0.getParserForFile -> src/parser/detect.ts::getParserForFile"
+      ],
+      "missingFileLevelLinks": [
+        "src/tools.ts::__file__ -> src/simulation/engine.ts::SimulationEngine.simulate"
+      ],
+      "wrongLinks": [],
+      "linksNotChecked": []
     }
   },
   "express": {
     "commit": "7ef98448f8b38099ab1ded55e458538ad47a51e7",
     "highDeadCode": {
-      "checked": 17,
-      "reallyUsed": 17,
+      "checked": 0,
+      "reallyUsed": 0,
       "notChecked": 0
     },
+    "functions": {
+      "real": 92,
+      "known": 92
+    },
     "functionLinks": {
-      "real": 12,
-      "found": 3
+      "real": 48,
+      "found": 48
     },
     "fileLevelLinks": {
-      "real": 22,
-      "found": 7
+      "real": 19,
+      "found": 18
     },
     "reportedLinks": {
-      "checked": 3,
-      "wrong": 0
+      "checked": 200,
+      "wrong": 0,
+      "notChecked": 28
+    },
+    "wrongAnswers": {
+      "deadButUsed": [],
+      "notChecked": [],
+      "unknownFunctions": [],
+      "missingLinks": [],
+      "missingFileLevelLinks": [
+        "test/acceptance/route-map.js::__file__ -> lib/express.js::createApplication"
+      ],
+      "wrongLinks": [],
+      "linksNotChecked": [
+        "lib/application.js::app.defaultConfiguration -> lib/application.js::app.enable",
+        "lib/application.js::app.defaultConfiguration -> lib/application.js::app.set",
+        "lib/application.js::app.init -> lib/application.js::app.defaultConfiguration",
+        "lib/response.js::res.append -> lib/response.js::res.get",
+        "lib/response.js::res.attachment -> lib/response.js::res.type",
+        "lib/response.js::res.clearCookie -> lib/response.js::res.cookie",
+        "lib/response.js::res.cookie -> lib/response.js::res.append",
+        "lib/response.js::res.download -> lib/response.js::res.sendFile",
+        "lib/response.js::res.format -> lib/response.js::res.vary",
+        "lib/response.js::res.json -> lib/response.js::res.get",
+        "lib/response.js::res.json -> lib/response.js::res.send",
+        "lib/response.js::res.jsonp -> lib/response.js::res.get",
+        "lib/response.js::res.jsonp -> lib/response.js::res.send",
+        "lib/response.js::res.links -> lib/response.js::res.get",
+        "lib/response.js::res.redirect -> lib/response.js::res.format",
+        "lib/response.js::res.redirect -> lib/response.js::res.get",
+        "lib/response.js::res.redirect -> lib/response.js::res.location",
+        "lib/response.js::res.redirect -> lib/response.js::res.status",
+        "lib/response.js::res.render -> lib/response.js::res.send",
+        "lib/response.js::res.send -> lib/response.js::res.get",
+        "lib/response.js::res.send -> lib/response.js::res.json",
+        "lib/response.js::res.send -> lib/response.js::res.status",
+        "lib/response.js::res.send -> lib/response.js::res.type",
+        "lib/response.js::res.sendStatus -> lib/response.js::res.send",
+        "lib/response.js::res.sendStatus -> lib/response.js::res.status",
+        "lib/response.js::res.sendStatus -> lib/response.js::res.type",
+        "test/exports.js::__file__ -> lib/request.js::req.accepts",
+        "test/exports.js::__file__ -> lib/response.js::res.send"
+      ]
     }
   }
 }

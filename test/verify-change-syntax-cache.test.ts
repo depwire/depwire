@@ -95,7 +95,7 @@ it('version-13 rows rebuild rather than treating missing diagnostics as clean', 
   db.prepare("UPDATE file_cache SET parsed_data = ? WHERE file_path = 'dep.ts'").run(JSON.stringify({ filePath: 'dep.ts', symbols: [], edges: [] }));
   db.close();
   const log = vi.spyOn(console, 'error'); const result = await run(root, true);
-  expect(RESOLUTION_VERSION).toBe(15);
+  expect(RESOLUTION_VERSION).toBe(16);
   expect(log.mock.calls.flat().join(' ')).toContain('0 hits, 3 files re-parsed');
   expect(result.result).toMatchObject({ risk_level: 'medium', coverage_gaps: [{ file: 'dep.ts' }] });
   expect(result.parsed.find(f => f.filePath === 'dep.ts')!.syntaxErrors).toHaveLength(1);
