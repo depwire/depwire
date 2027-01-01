@@ -114,7 +114,15 @@ class Resolver {
     const facts = file.tokens!;
     const inside = this.is('rust') ? file.symbols.filter(symbol => symbol.kind === 'module' && symbol.endLine > symbol.startLine) : [];
     if (!inside.length) return facts;
-    return { ...facts, imports: facts.imports.map(item => item.path[0] === 'super' && inside.some(symbol => symbol.startLine <= item.line && item.line <= symbol.endLine) ? { ...item, path: item.path[1] === 'super' ? item.path.slice(1) : ['self', ...item.path.slice(1)] } : item) };
+    const isInside = (item: ImportedName) => inside.some(symbol => symbol.startLine <= item.line && item.line <= symbol.endLine);
+    const outer = facts.imports.filter(item => item.alias && !isInside(item));
+    return { ...facts, imports: facts.imports.map(item => {
+      if (item.path[0] !== 'super' || !isInside(item)) return item;
+      if (item.path[1] === 'super') return { ...item, path: item.path.slice(1) };
+      // `use super::utils` passes on what the file itself has taken with `use`.
+      const given = outer.find(other => other.alias === item.path[1]);
+      return { ...item, path: given ? [...given.path, ...item.path.slice(2)] : ['self', ...item.path.slice(1)] };
+    }) };
   }
 
   private is(a: string, b?: string, c?: string, d?: string, e?: string, f?: string, g?: string, h?: string): boolean {
@@ -142,6 +150,7 @@ class Resolver {
     // `pub use a::make as build` gives a symbol another name.
     if (this.is('rust', 'mojo')) for (const item of file.tokens!.imports) if (item.alias) this.known.add(item.alias);
     for (const id of file.tokens!.macros ?? []) this.macros.add(id);
+    for (const id of file.tokens!.partial ?? []) this.partial.add(id);
     const members: SymbolNode[] = [];
     // What is in a C++ namespace is used without an object.
     const spaces = new Set(this.is('cpp') ? file.symbols.filter(symbol => symbol.kind === 'module').map(symbol => symbol.id) : []);
@@ -152,7 +161,7 @@ class Resolver {
       if (same && same.exported !== symbol.exported) same.exported = symbol.exported = true;
       this.symbols.set(symbol.id, symbol);
       const path = pathOf(symbol);
-      if (this.is('rust')) { const list = this.byName.get(symbol.name); if (list) list.push(symbol); else this.byName.set(symbol.name, [symbol]); }
+      if (this.is('rust', 'cpp')) { const list = this.byName.get(symbol.name); if (list) list.push(symbol); else this.byName.set(symbol.name, [symbol]); }
       this.known.add(path.at(-1)!.replace(/^self\./, ''));
       if (path.length > 1) members.push(symbol);
       if (symbol.name.endsWith('+ext')) continue;
@@ -233,8 +242,8 @@ class Resolver {
 
   /** `label.hide()` can be the `hide` that the project adds to UIView, when label is another type from outside. */
   private addToOutside(name: string): void {
-    if (!this.is('swift')) return;
-    for (const known of this.outsideClasses.values()) for (const symbol of known.members.get(name) ?? []) this.addPossible(symbol.id, this.place.source, this.place.line);
+    if (!this.is('swift', 'dart')) return;
+    for (const known of this.outsideClasses.values()) for (const symbol of this.is('dart') ? this.membersOf(known, name) : known.members.get(name) ?? []) this.addPossible(symbol.id, this.place.source, this.place.line);
   }
 
   /** What the project adds to this outside type, or to one that it is a kind of. */
@@ -250,7 +259,7 @@ class Resolver {
     for (const [file, facts] of this.facts) {
       for (const [name, base] of facts.extensions) {
         const known = this.classesNamed(file, [name]);
-        for (const item of known.length ? known : this.is('dart') ? [this.outsideClass(name)] : []) item.bases.push({ file, type: base });
+        for (const item of known.length ? known : this.is('dart', 'rust') ? [this.outsideClass(name)] : []) item.bases.push({ file, type: base });
       }
     }
     for (const list of [...this.classes.values(), this.is('swift') ? [...this.outsideClasses.values()] : []]) {
@@ -287,6 +296,11 @@ class Resolver {
         const isOpen = this.hasOutsideBase(type);
         const target = isKnown && (isOpen || other.every(([name, size]) => this.sizeOf(type, name) === size)) ? this.derived : isKnown ? undefined : this.maybeDerived;
         target?.set(known, (target.get(known) ?? new Set()).add(type));
+        // Without the method the type no longer fits, also when nothing calls it.
+        if (target) for (const name of names) {
+          for (const symbol of type.members.get(name) ?? []) this.addPossible(symbol.id, known.symbols[0].id, known.symbols[0].startLine);
+          for (const symbol of known.members.get(name) ?? []) this.addPossible(symbol.id, type.symbols[0].id, type.symbols[0].startLine);
+        }
       }
     }
   }
@@ -1089,9 +1103,14 @@ class Resolver {
     return new Set(near.map(symbol => symbol.filePath)).size === 1 ? near : [];
   }
 
+  /** Whether all of these are modules that are written inside the file. */
+  private areModules(file: string, names: string[]): boolean {
+    return names.every(name => (this.top.get(name) ?? []).some(symbol => symbol.kind === 'module' && symbol.filePath === file));
+  }
+
   private isProjectPath(file: string, path: string[]): boolean {
     if (this.is('go')) return false;
-    if (this.is('rust')) { const place = this.module(file, path); return place !== undefined && place !== 'outside' && (place.file !== file || !place.rest.length); }
+    if (this.is('rust')) { const place = this.module(file, path); return place !== undefined && place !== 'outside' && (place.file !== file || !place.rest.length || (path.length > 1 && this.areModules(file, place.rest))); }
     if (this.packages.has(path.join('.')) || this.packages.has(path.slice(0, -1).join('.'))) return true;
     return this.is('mojo') ? this.filesNamed(path.slice(0, 1), file).size > 0 : false;
   }
@@ -1186,6 +1205,8 @@ class Resolver {
     const [name, ...parts] = type;
     if (!name || depth > 8) return [];
     if (name === '=>') return [{ kind: 'result', file, type: parts[0] ?? [''] }];
+    // `T extends Closeable` has what Closeable has, and is a class of this project as well when Closeable is not from here.
+    if (name === '?') { const known = this.type(file, parts[0], depth + 1); return known.every(value => value.kind === 'outside') ? [] : known; }
     if (['[]', '{}', '()'].includes(name)) return [{ kind: 'holder', file, name, parts }];
     const path = name.split('.');
     const found = this.classesNamed(file, path);
@@ -1467,7 +1488,9 @@ class Resolver {
       }
       const given = this.addedTo(object.name).filter(of => this.membersOf(of, name).length || this.fieldsOf(of, name).length).flatMap(of => this.memberValue(file, { kind: 'object', of }, name, isCalled));
       if (given.length) return given;
-      if (GIVES_SAME.has(name)) return [object, ...(GIVES_ITEM.has(name) && object.parts.length ? this.type(object.file, this.itemOf(object)) : [])];
+      // What comes out of an `Option<T>` is a T, also when nobody knows what T is.
+      const isOut = /^(?:unwrap|expect)$/.test(name) && object.parts.length > 0 && /(?:^|\.)(?:Option|Result)$/.test(object.name);
+      if (GIVES_SAME.has(name) && !isOut) return [object, ...(GIVES_ITEM.has(name) && object.parts.length ? this.type(object.file, this.itemOf(object)) : [])];
       return GIVES_ITEM.has(name) && object.parts.length ? this.type(object.file, this.itemOf(object)) : [];
     }
     if (object.kind === 'path') {
@@ -1828,6 +1851,12 @@ class Resolver {
           const far = [...found].filter(id => !this.isInSight(id, file.filePath));
           for (const id of far) { found.delete(id); this.addPossible(id, source, line); }
         }
+        if (this.partial.size) for (const id of [...found]) {
+          if (this.is('cpp') && this.partial.has(id)) this.addBodies(id, found, source, line);
+          // `list.total()` uses the extension that has `total`.
+          const own = this.is('dart') ? this.memberOf.get(id)?.symbols[0] : undefined;
+          if (own && this.partial.has(own.id)) found.add(own.id);
+        }
         for (const target of found) {
           if (this.is('rust')) for (const twin of this.twinsOf(target)) if (!found.has(twin)) this.addPossible(twin, source, line);
           if (target === source || (this.is('go') && this.memberOf.has(source) && this.memberOf.get(source) === this.classOfSymbol.get(target))) continue;
@@ -1864,9 +1893,21 @@ class Resolver {
       }
     }
     for (const list of this.classes.values()) for (const known of list) { this.openMembers(known); this.openInherited(known); }
+    for (const known of this.outsideClasses.values()) this.openInherited(known);
     if (this.is('go')) this.openTested();
     return { added, possible: this.markPossible(), failed: this.failed };
   }
+
+  /** A function that a header declares has its body in a C file, or in one C file for each system. */
+  private addBodies(id: string, found: Set<string>, source: string, line: number): void {
+    const symbol = this.symbols.get(id)!;
+    const path = pathOf(symbol).join('.');
+    const bodies = (this.byName.get(symbol.name) ?? []).filter(other => other.id !== id && isFunction(other) && other.exported && !this.partial.has(other.id) && !this.macros.has(other.id) && C_SOURCE.test(other.filePath) && pathOf(other).join('.') === path);
+    const near = bodies.length > 1 ? bodies.filter(other => this.includedBy(other.filePath).has(symbol.filePath)) : bodies;
+    if (near.length === 1) found.add(near[0].id);
+    else for (const other of near.length ? near : bodies) this.addPossible(other.id, source, line);
+  }
+  private readonly partial = new Set<string>();
 
   /** In Rust, the same class or method in a file next to this one, such as `trace_mock.rs`: each kind of build can have its own. */
   private twinsOf(id: string): string[] {
@@ -1920,7 +1961,11 @@ class Resolver {
   private openInherited(known: Class): void {
     for (const base of this.bases(known).classes) for (const [name, symbols] of base.members) {
       const own = base === known ? undefined : known.members.get(name)?.find(isFunction);
-      if (own) for (const symbol of symbols) if (isFunction(symbol)) this.addPossible(symbol.id, own.id, own.startLine);
+      if (own) for (const symbol of symbols) if (isFunction(symbol)) {
+        this.addPossible(symbol.id, own.id, own.startLine);
+        // Without its own version the class may not fit its base any more.
+        this.addPossible(own.id, symbol.id, symbol.startLine);
+      }
     }
   }
 
@@ -1993,6 +2038,10 @@ class Resolver {
 
   private markPossible(): number {
     let count = 0;
+    // A possible use of `total` in `extension Sums on List<int>` is one of Sums too.
+    if (this.is('dart')) for (const id of this.partial) for (const [name, members] of this.classOfSymbol.get(id)?.members ?? []) {
+      for (const use of [...this.possible.get(`name ${name}`) ?? [], ...members.flatMap(member => this.possible.get(member.id) ?? [])].slice(0, MAX_POSSIBLE_USES)) this.addPossible(id, use.source, use.line);
+    }
     for (const file of this.files) {
       for (const symbol of file.symbols) {
         const name = pathOf(symbol).at(-1)!.replace(/^(?:@|self\.)/, '');

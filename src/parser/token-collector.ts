@@ -146,7 +146,12 @@ class Collector {
     // Dart's `get(url)` is a call, and `get url` is not.
     // Kotlin's `data class` and `private set` are words of the language, and `data.size` and `set = 1` are names.
     if (this.is('kotlin') && SOFT.has(token.text)) return !this.isWord(index + 1) || this.tokens[index + 1].line > token.line;
-    if (this.is('kotlin') && (token.text === 'get' || token.text === 'set')) return this.text(index + 1) !== '(' && !SOFT.has(this.text(index - 1));
+    if (this.is('kotlin') && (token.text === 'get' || token.text === 'set')) {
+      if (this.text(index + 1) !== '(') return !SOFT.has(this.text(index - 1));
+      // `get() = 1` and `set(value) { }` belong to a property, and `get(key)` and `set(key, 1)` are calls.
+      return token.text === 'get' ? this.text(index + 2) !== ')' : !['{', '='].includes(this.text(this.after(index + 1)));
+    }
+    if (this.is('kotlin') && ['init', 'where', 'import'].includes(token.text)) return this.text(index + 1) === '(';
     return !this.language.keywords.has(token.text) || (DART_NAMES.has(token.text) && this.is('dart') && this.text(index + 1) === '(');
   }
 
@@ -253,7 +258,7 @@ class Collector {
     // `Outer.@Nullable Inner`
     while (this.is('java') && this.text(end) === '.' && this.text(end + 1) === '@' && this.isWord(end + 3)) { path.push(this.text(end + 3)); end += 4; }
     const bound = path.length === 1 && this.bounds.get(text)?.find(item => item.start <= index && index <= item.end);
-    if (bound) return { type: bound.type, end: this.afterTypeMarks(end) };
+    if (bound) return { type: ['?', bound.type], end: this.afterTypeMarks(end) };
     // PHP's `\\A\\B` begins with nothing before the first dot.
     if (name === 'swift' && path.length > 1 && ['Type', 'Protocol'].includes(path.at(-1)!)) path.pop();
     const type: NamedType = [name === 'php' ? path[0].replace(/\\/g, '.') : path.join('.')];
@@ -288,7 +293,7 @@ class Collector {
     for (let at = index; ; at++) {
       const text = this.text(at);
       if (text === '[' && isBefore && (this.text(at + 1) === ']' || this.text(at + 1) === ',')) at = this.after(at) - 1;
-      else if (!(((text === '?' || text === '!') && !this.is('c', 'cpp', 'java', 'php')) || text === '...' || (isBefore && (text === '*' || text === '&' || text === '&&'))
+      else if (!(((text === '?' || text === '!') && !this.is('c', 'cpp', 'java', 'php')) || text === '...' || (isBefore && ((text === '*' && !this.is('dart', 'java', 'php')) || (text === '&' && this.is('c', 'cpp', 'php')) || (text === '&&' && this.language.family === 'c')))
         || (text === 'const' && this.language.family === 'c'))) return at;
     }
   }
@@ -420,14 +425,15 @@ class Collector {
       const bound = this.bounds.get(text)?.find(item => item.start <= index && index <= item.end);
       // In Java a variable and a method can share a name, and brackets mean the method.
       const isFunction = this.text(end) === '(' && (this.is('java') || (this.is('kotlin') && this.names.get(text)?.[0] === 'typed' && !['=>', '', 'suspend'].includes((this.names.get(text) as [string, NamedType])[1][0])));
-      const known: Chain | undefined = isFunction ? undefined : this.names.get(text) ?? (bound ? ['typed', bound.type] : undefined);
+      // `headers::read()` means the module, also where a variable has that name.
+      const known: Chain | undefined = isFunction ? undefined : (this.text(end) === '::' && this.is('rust', 'cpp') ? undefined : this.names.get(text)) ?? (bound ? ['typed', bound.type] : undefined);
       const owner = this.is('ruby') && text === 'new' ? this.around.at(-1) : undefined;
       // Ruby's `new` in a method of the class itself.
       if (owner && !known) { if (source) this.use(source, token, ['self', owner.symbol.id], true); return { chain: ['make', ['self', owner.symbol.id]], end: this.text(end) === '(' ? this.after(end) : end }; }
       if (source && !known && this.is('ruby') && this.around.length) this.useAny(source, token, ['self', this.around.at(-1)!.symbol.id], end);
       chain = known ?? this.bare(text);
       const attribute = this.settings.get(index);
-      if (attribute) { if (source) this.use(source, token, ['member', ['typed', [attribute]], text], false); return { chain: UNKNOWN, end }; }
+      if (attribute) { if (source) this.use(source, token, ['member', typeof attribute === 'string' ? ['typed', [attribute]] : attribute, text], false); return { chain: UNKNOWN, end }; }
       if (!known && this.is('csharp') && this.isTypePlace(index)) chain = ['name', text];
       // `new X` without brackets runs the constructor too.
       if (source && !known) this.use(source, token, chain, this.isCalled(end) || (this.is('csharp') && this.attributes.has(index)) || (this.text(index - 1) === 'new' && this.is('php', 'cpp', 'csharp')), end);
@@ -1178,7 +1184,7 @@ class Collector {
   private attributes = new Set<number>();
   private readonly attributeEnds = new Set<number>();
   /** The names before `=` in an attribute, with the name of the attribute. */
-  private settings = new Map<number, string>();
+  private settings = new Map<number, string | Chain>();
 
   /** Whether a name in C# stands where only a type can: `Formatting? format`, `new Formatting`, `List<Formatting>`. */
   private isTypePlace(index: number): boolean {
@@ -1219,6 +1225,8 @@ class Collector {
     const isMember = symbol.id.slice(symbol.id.indexOf('::') + 2).includes('.');
     // .NET runs `static User() {...}` by itself.
     if (this.is('csharp') && this.text(name - 1) === 'static') facts.open.push([symbol.id, symbol.startLine]);
+    if (language.family === 'c' && (symbol.kind === 'function' || symbol.kind === 'method' && !symbol.scope) && this.text(name + 1) === '(' && this.text(this.after(name + 1)) !== '{' && this.text(owner.body) !== '{') (facts.partial ??= []).push(symbol.id);
+    if (this.is('dart') && this.text(name - 1) === 'extension') (facts.partial ??= []).push(symbol.id);
     if (language.family === 'c' && symbol.kind === 'function' && this.isRunByItself(name)) facts.open.push([symbol.id, symbol.startLine]);
     const isRun = owner.marks.some(mark => mark && !QUIET_MARKS.has(mark)) || language.entries.test(symbol.name);
     // Who runs `static void main` or an `@Test` method uses its class too.
@@ -1690,10 +1698,14 @@ class Collector {
 
   private findBarParameters(index: number): number {
     const before = this.text(index - 1);
-    const starts = this.is('ruby') ? ['{', 'do'] : ['(', ',', '=', 'move', '{', ';', 'return', '=>', '}', '&', '['];
+    const starts = this.is('ruby') ? ['{', 'do'] : ['(', ',', '=', 'move', '{', ';', 'return', '=>', '&', '['];
     if (!starts.includes(before)) return index;
     let end = index + 1;
-    while (end < this.tokens.length && this.text(end) !== '|') end = ['(', '['].includes(this.text(end)) ? this.after(end) : end + 1;
+    while (end < this.tokens.length && this.text(end) !== '|') {
+      // `A { .. } | B { .. } => value` is a choice of patterns.
+      if ([';', '=>', '}', ')', ']'].includes(this.text(end))) return index;
+      end = ['(', '[', '{'].includes(this.text(end)) ? this.after(end) : end + 1;
+    }
     this.readParameters(index, undefined, end);
     for (let at = index + 1; at < end; at++) if (this.text(at) === '(') for (const name of this.patternNames(at + 1, this.after(at) - 1)) this.declared.set(name, UNKNOWN);
     return end;
@@ -1703,6 +1715,7 @@ class Collector {
 
   private visitAll(): void {
     for (const owner of this.is('kotlin') ? this.owners : []) if (!this.isGivenTo(owner)) this.bodies.add(owner.body);
+    if (this.is('ruby')) this.findRubyBlocks();
     this.findDeclarations();
     this.visit();
     for (const run of this.later) run();
@@ -1729,6 +1742,52 @@ class Collector {
     }
   }
 
+  /** What a block sets is gone after it. In Ruby a name from before the block keeps its new value. */
+  private leave(mark: number): void {
+    if (!this.is('ruby')) { this.back(mark); return; }
+    const seen = new Set<string>();
+    for (const [name, value] of this.undo.slice(mark)) {
+      if (seen.has(name)) continue;
+      seen.add(name);
+      if (!value) this.hide(name);
+    }
+  }
+
+  private hide(name: string): void {
+    this.undo.push([name, this.names.get(name)]);
+    this.names.delete(name);
+  }
+
+  /** Ruby's `do ... end`, as the scope of the names that it sets. */
+  private findRubyBlocks(): void {
+    const open: number[] = [];
+    let loop = -1;
+    for (let index = 0; index < this.tokens.length; index++) {
+      const token = this.tokens[index];
+      const before = this.tokens[index - 1];
+      const next = this.tokens[index + 1];
+      if (token.kind !== 'word' || (next?.text === ':' && next.at === token.at + token.text.length) || (before && ['.', '&.', '::', 'def'].includes(before.text))) continue;
+      const isFirst = !before || this.isNewLine(index) || ['then', 'else', 'do', 'begin', 'ensure', 'and', 'or', 'not'].includes(before.text) || (before.kind === 'mark' && ![')', ']', '}', '?', '!'].includes(before.text));
+      switch (token.text) {
+        case 'end': { const at = open.pop(); if (at !== undefined && this.text(at) === 'do') this.scopes.set(at, index); break; }
+        case 'while': case 'until': case 'for': if (isFirst) { open.push(index); loop = token.line; } break;
+        case 'do': if (loop === token.line) loop = -1; else open.push(index); break;
+        case 'if': case 'unless': if (isFirst) open.push(index); break;
+        case 'case': case 'begin': case 'class': case 'module': open.push(index); break;
+        case 'def': {
+          // `def name(x) = value` has no end.
+          let at = index + 2;
+          while (this.text(at) === '.') at += 2;
+          const isSetter = this.text(at) === '=' && this.tokens[at].at === this.tokens[at - 1].at + this.tokens[at - 1].text.length;
+          if (this.text(at) === '(') at = this.after(at);
+          if (isSetter || this.text(at) !== '=' || this.tokens[at].line !== token.line) open.push(index);
+          break;
+        }
+        default: break;
+      }
+    }
+  }
+
   /** A PHP name lives on after the block it was set in. Then it holds the value from there or the one from before. */
   private join(mark: number): void {
     const before = new Map<string, Chain | undefined>();
@@ -1750,10 +1809,13 @@ class Collector {
     for (let index = 0; index < tokens.length; index++) {
       if (isMain) {
         while (ends.length && ends.at(-1)!.end < index) { this.around.pop(); this.back(ends.pop()!.mark); }
+        if (this.is('ruby')) this.setWaiting(index);
         while (next < this.owners.length && this.owners[next].start <= index) {
           const owner = this.owners[next++];
           ends.push({ end: owner.end, mark: this.undo.length });
           this.around.push(owner);
+          // A Ruby method does not see the variables around it.
+          if (this.is('ruby') && ['def', 'class', 'module'].some(word => word === this.text(owner.start) || word === this.text(owner.name - 1) || word === this.text(owner.name - 3))) for (const name of [...this.names.keys()]) this.hide(name);
           for (const name of tokens[owner.name].define?.params ?? []) this.set(name, UNKNOWN);
         }
       }
@@ -1774,7 +1836,7 @@ class Collector {
 
   private visitToken(index: number, blocks: number[]): number {
     const token = this.tokens[index];
-    while (this.active.length && this.active.at(-1)!.end < index) this.back(this.active.pop()!.mark);
+    while (this.active.length && this.active.at(-1)!.end < index) this.leave(this.active.pop()!.mark);
     this.setWaiting(index);
     const end = this.scopes.get(index);
     if (end !== undefined) this.active.push({ end, mark: this.undo.length });
@@ -1783,7 +1845,7 @@ class Collector {
     // `/** @var User $user */` can stand before any statement.
     if (token.doc) for (const [name, value] of this.docAt(index)!.vars) if (name && name !== text) this.set(name, value);
     if (text === '{') blocks.push(this.undo.length);
-    else if (text === '}') { while (this.receivers.length && this.receivers.at(-1)!.end <= index) this.receivers.pop(); const mark = blocks.pop(); if (mark !== undefined) { if (this.is('php')) this.join(mark); else this.back(mark); } }
+    else if (text === '}') { while (this.receivers.length && this.receivers.at(-1)!.end <= index) this.receivers.pop(); const mark = blocks.pop(); if (mark !== undefined) { if (this.is('php')) this.join(mark); else this.leave(mark); } }
     if (text === '{' && this.is('kotlin')) this.openBlock(index);
     if (text === '{' && this.is('swift') && this.calls.has(index) && !this.named.has(index)) this.set('$0', ['given', this.calls.get(index)!.callee, 'it', 1]);
     if ((text === 'is' || text === '!is') && this.is('kotlin')) this.visitIs(index);
@@ -1820,6 +1882,7 @@ class Collector {
     const given = this.declared.get(index);
     if (given) { this.declare(index, typeof given === 'function' ? given() : given); return index; }
     if (this.language.lets.has(text) && !(this.is('dart') && !this.isDartLet(index))) { this.visitLet(index); return index; }
+    if (this.is('csharp') && (text === 'new' || text === 'with' && this.text(index + 1) === '{')) this.visitInitializer(index);
     const isPart = this.language.member.has(this.text(index - 1)) && !this.isBareReference(index - 1);
     // `write!(out, ...)` runs the method `write_fmt` of `out`.
     if ((text === 'write' || text === 'writeln') && this.is('rust') && this.text(index + 1) === '!') this.use(this.owner, token, ['member', UNKNOWN, 'write_fmt'], false);
@@ -1850,6 +1913,25 @@ class Collector {
     const step = this.chain(index, this.owner);
     if (step && text !== '(') this.visitAssignment(index, step);
     return index;
+  }
+
+  /** C#'s `new User { Name = "a" }` sets a property of the new object, and never one of the class around it. */
+  private visitInitializer(index: number): void {
+    const type = this.isName(index + 1) ? this.type(index + 1) : undefined;
+    let open = type?.end ?? index + 1;
+    while (this.text(open) === '(') open = this.after(open);
+    if (this.text(open) !== '{') return;
+    const isAnonymous = open === index + 1 && this.text(index) === 'new';
+    const visit = (from: number, value: Chain): void => {
+      const end = this.after(from) - 1;
+      for (let at = from + 1; at < end; at = this.nextPiece(at, end)) {
+        if (!this.isWord(at) || this.text(at + 1) !== '=') continue;
+        if (isAnonymous) { this.done.add(at); continue; }
+        this.settings.set(at, value);
+        if (this.text(at + 2) === '{') visit(at + 2, ['member', value, this.text(at)]);
+      }
+    };
+    visit(open, type ? ['typed', type.type] : UNKNOWN);
   }
 
   /** Whether the member here was read, or will be, with what stands before it. */
@@ -1924,7 +2006,14 @@ class Collector {
   /** `let x = value`, `val x: Type`, `var (a, b) = value`. */
   private visitLet(index: number): void {
     let at = index + 1;
-    while (MODIFIERS.has(this.text(at)) && !this.declared.has(at)) at++;
+    // `val factory = make()`: a word of the language can be the name.
+    while (MODIFIERS.has(this.text(at)) && !this.declared.has(at) && (this.isWord(at + 1) || this.text(at) === 'const')) at++;
+    if (this.language.family === 'c') {
+      // `auto* first = ...` and `const auto& first : all`
+      let name = at;
+      while (['*', '&', '&&', 'const'].includes(this.text(name))) name++;
+      if (['=', ';', ':', ')'].includes(this.text(name + 1))) at = name;
+    }
     if (this.is('rust')) {
       const end = this.findEquals(at);
       if (end !== undefined && !(this.isName(at) && [':', '='].includes(this.text(at + 1)))) {
@@ -1956,6 +2045,7 @@ class Collector {
       value = equals ? this.value(equals + 1) : this.is('swift') && !this.text(at + 1).match(/^[:=]$/) ? this.names.get(this.text(at)) ?? UNKNOWN : UNKNOWN;
     }
     this.declared.set(at, value);
+    if (this.language.family === 'c') this.declareMore(at, UNKNOWN);
   }
 
   /** `a, b Type = value` */
@@ -2033,7 +2123,9 @@ class Collector {
         const value = doc?.get(name) ?? doc?.get('') ?? this.value(index + (mark === '||' ? 3 : 2));
         if (this.is('ruby') && name.startsWith('@')) { this.setField(name, value); return false; }
         if (/^[A-Z]/.test(name) && this.is('ruby')) return true;
-        if (!this.around.length && !this.is('php', 'mojo')) return false;
+        if (!this.around.length && !this.is('php', 'mojo', 'ruby')) return false;
+        // In Ruby the name is a variable from here on, also in its own value.
+        if (this.is('ruby') && !this.names.has(name)) this.set(name, UNKNOWN);
         this.waiting.push({ at: this.valueEnd(index), name, value });
         return true;
       }
@@ -2060,8 +2152,22 @@ class Collector {
     if (after === ':' && before !== '(' && !language.keywords.has(before)) return false;
     this.declared.set(type.end, ['typed', type.type]);
     // `Foo a, b;`
-    for (let at = type.end; this.text(at + 1) === ',' && this.isName(at + 2) && [',', ';', '='].includes(this.text(at + 3)) && before !== '(' && before !== ','; at += 2) this.declared.set(at + 2, ['typed', type.type]);
+    if (before === '(' || before === ',') return false;
+    this.declareMore(type.end, ['typed', type.type]);
     return false;
+  }
+
+  /** The other names in `int min = 0, *max = 0;`. */
+  private declareMore(at: number, value: Chain): void {
+    for (let next = at + 1; ; next = at + 1) {
+      if (this.text(next) === '=') while (next < at + 200 && next < this.tokens.length && ![',', ';', ')', ']', '}'].includes(this.text(next))) next = ['(', '[', '{'].includes(this.text(next)) ? this.after(next) : next + 1;
+      if (this.text(next) !== ',') return;
+      next++;
+      while (this.language.family === 'c' && ['*', '&'].includes(this.text(next))) next++;
+      if (!this.isName(next) || ![',', ';', '='].includes(this.text(next + 1))) return;
+      at = next;
+      this.declared.set(at, value);
+    }
   }
 
   private isNewLineAny(index: number): boolean { return index > 0 && this.tokens[index].line > this.tokens[index - 1].line || this.text(index - 1) === '{' || this.text(index - 1) === ';'; }
@@ -2192,7 +2298,7 @@ class Collector {
     const target = hasTrait ? this.type(first.end + 1) : first;
     // The name of the type only says where the methods belong.
     for (let at = hasTrait ? first.end + 1 : start; target && at < target.end; at++) if (this.text(at) === target.type[0].split('.').at(-1)) { this.done.add(at); break; }
-    if (target && hasTrait) this.facts.extensions.push([target.type[0], first.type]);
+    if (target && hasTrait) this.facts.extensions.push([ofBound(target.type)[0], first.type]);
   }
 
   private visitExtension(index: number): void {
@@ -2201,7 +2307,7 @@ class Collector {
       let at = this.isName(index + 1) ? Math.max(index + 2, this.afterGeneric(index + 2)) : index;
       if (this.text(at) === '(') at = this.after(at);
       const on = this.text(at) === 'on' ? this.type(at + 1) : undefined;
-      if (on) this.facts.extensions.push([on.type[0], [this.text(index + 1)]]);
+      if (on) this.facts.extensions.push([ofBound(on.type)[0], [this.text(index + 1)]]);
       return;
     }
     // What a Swift extension conforms to is read with its own symbol.
@@ -2325,6 +2431,9 @@ class Collector {
     }
   }
 }
+
+/** What a type parameter is built on, as in `T extends Shape`. */
+function ofBound(type: NamedType): NamedType { return type[0] === '?' ? type[1] as NamedType : type; }
 
 function steps(chain: Chain): number {
   let count = 0;

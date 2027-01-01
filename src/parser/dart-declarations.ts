@@ -84,6 +84,11 @@ class Reader {
       if (read !== undefined) return read;
     }
     const first = at;
+    if (owner && this.text(at) === 'this' && [':', '{', ';'].includes(this.text(at + 1))) {
+      // `this : super(...);` is the rest of a constructor that stands in the head of the class.
+      for (at++; at < end && this.text(at) !== ';' && this.text(at) !== '{';) at = ['(', '['].includes(this.text(at)) ? this.after(at) : at + 1;
+      return this.text(at) === '{' ? this.after(at) : at + 1;
+    }
     while (MEMBER_WORDS.has(this.text(at)) && this.isWord(at + 1)) at++;
     // What comes before the name is a type, which can have brackets of its own.
     for (let name = -1; at < end; at++) {

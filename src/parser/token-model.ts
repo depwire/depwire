@@ -67,6 +67,8 @@ export interface TokenFacts {
   sizes?: Record<string, number>;
   /** In C, the symbols that a `#define` makes. */
   macros?: string[];
+  /** In C, functions that stand without a body, as in a header, and in Dart, the extensions. */
+  partial?: string[];
   /** In C, the paths in its `#include` lines, as they are written, with their `"` or `<`. */
   includes?: string[];
   /** In Rust, `#[path = "unix.rs"] mod imp;`, where each kind of build can have its own. */

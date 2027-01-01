@@ -675,7 +675,7 @@ function processLambdaExpression(node: Parser.SyntaxNode, context: Context): voi
         name,
         kind: 'function',
         filePath: context.filePath,
-        startLine: node.startPosition.row + 1,
+        startLine: nameNode.startPosition.row + 1,
         endLine: node.endPosition.row + 1,
         exported: false,
         scope,

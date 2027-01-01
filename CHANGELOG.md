@@ -24,6 +24,8 @@
   Ruby, where nothing has a type.
 - A TypeScript class that fits an interface without `implements` gets a possible
   use when a method of that interface is called.
+- In the 13 languages above, a method that only exists because a base class or an
+  interface asks for it gets a possible use, and so does the method it stands for.
 - In C and C++, a name from a file that no `#include` reaches is no longer a
   link, only a possible use.
 - Files with Windows line ends give the same graph as files with Linux ones.

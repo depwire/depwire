@@ -692,7 +692,7 @@ function getModifiers(node: Parser.SyntaxNode, context: Context): string[] {
   }
 
   // What stands in the braces or after `=` has words of its own, and `private(set)` is only about changes.
-  const head = nodeText(node, context).split(/[{=]/, 1)[0];
+  const head = nodeText(node, context).replace(/"(?:\\.|[^"\\\n])*"/g, '""').split(/[{=]/, 1)[0];
   for (const word of ['private', 'fileprivate', 'internal', 'public', 'open']) if (new RegExp(`\\b${word}\\b(?!\\s*\\(set\\))`).test(head)) modifiers.push(word);
 
   return modifiers;

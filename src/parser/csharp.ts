@@ -422,7 +422,8 @@ function processConstructorDeclaration(node: Parser.SyntaxNode, context: Context
 
 function processPropertyDeclaration(node: Parser.SyntaxNode, context: Context): void {
   const nameNode = node.childForFieldName('name');
-  if (!nameNode) return;
+  // Where the code could not be read, a name can be empty.
+  if (!nameNode?.text) return;
 
   const name = nodeText(nameNode, context);
   const exported = hasModifier(node, context, 'public');

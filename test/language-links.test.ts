@@ -127,25 +127,35 @@ const FOUND: Record<string, Case[]> = {
     ["a pointer to a function with the name of a function", "static int run(int a) { return a; }\nstatic int other(int a) { return a; }\nint main(void) { int (*other)(int) = run; return other(1); }", ["main -> run"]],
     ["a function that runs by itself", "__attribute__((constructor)) static void setup(void) { }\nstatic void gone(void) { }", ["?setup", "-gone"]],
     ["a header that C++ can read too", {"run.h": "#ifdef __cplusplus\nextern \"C\" {\n#endif\nint run(int a);\n#ifdef __cplusplus\n}\n#endif", "run.c": "#include \"run.h\"\nint run(int a) { return a; }", "main.c": "#include \"run.h\"\nint main(void) { return run(1); }"}, ["main.c::main -> run.c::run"]],
+    ['a call through a header that is only read in part reaches the C file with the body', { 'include/lib.h': 'struct timer {\n   * By default, a timer, when it runs, is not starting\n   * (is ignoring) others in it\'s group.\n   * This flag will override this on systems that support it.\nAPI int size(char* text);\nAPI int open_it(void);', 'src/lib.c': '#include "lib.h"\nint size(char* text) { return 1; }', 'src/unix/os.c': '#include "lib.h"\nint open_it(void) { return 1; }', 'src/win/os.c': '#include "lib.h"\nint open_it(void) { return 2; }', 'main.c': '#include "lib.h"\nint main(void) { return size("a") + open_it(); }' }, ['main.c::main -> src/lib.c::size', '?src/unix/os.c::open_it', '?src/win/os.c::open_it']],
   ],
   cpp: [
     ['a constant as the size of a field', 'static const int kCount = 4;\nclass Cache {\n  int parts_[kCount];\n public:\n  int size() { return kCount; }\n};', ['Cache.size -> kCount', '!Cache.size -> Cache.kCount']],
+    ['a local variable with the name of a function', 'int out() { return 1; }\nint begin() { return 1; }\nint last() { return 1; }\nint go(int b) {\n  auto out = b;\n  auto* begin = &b;\n  int x = 1, last = 2;\n  return last;\n}\nint two(int b) {\n  auto x = b, last = x + 1;\n  return last;\n}', ['!go -> out', '!go -> begin', '!go -> last', '!two -> last']],
   ],
   dart: [
     ['a constructor in a part file', { 'lib.dart': "part 'tick.dart';\nvoid go() { print(_Tick(1)); }", 'tick.dart': "part of 'lib.dart';\nclass _Tick {\n  const _Tick(this.a);\n  final int a;\n}" }, ['lib.dart::go -> tick.dart::_Tick']],
     ['a part that uses the library', { 'lib.dart': "part 'tick.dart';\nint _limit() => 1;", 'tick.dart': "part of 'lib.dart';\nint go() => _limit();" }, ['tick.dart::go -> lib.dart::_limit']],
     ['the keys of a map', 'const _one = 1;\nconst _two = 2;\nvoid go() { print({_one: 1, _two: 2}); }', ['go -> _one', 'go -> _two']],
+    ['a private extension that is used through its members', 'extension _Let<T> on T { R let<R>(R Function(T) f) => f(this); }\nextension _Sum on List<int> { int total() => 0; }\nint go(int? a, List<int> b) { a?.let((x) => x); return b.total(); }', ['go -> _Sum', 'go -> _Sum.total', '?_Let', '?_Let.let']],
+    ['a name after && and !', 'class Far {}\nclass R {\n  bool _a = false;\n  bool _b = false;\n  void reg(Object c) {\n    if (c is Far && !_a) { print(1); }\n    if (c is! Far && _b) { print(1); }\n  }\n}', ['R.reg -> R._a', 'R.reg -> R._b']],
+    ['the constructor part of a class with its fields in the head', 'class Base { Base(this.a); final int a; }\nclass Sprite(final int region) extends Base {\n  this : super(_empty);\n  static final int _empty = 1;\n}', ['Sprite -> Sprite._empty']],
   ],
   go: [
     ['the keys of a map, and not the fields of a struct', 'package main\nconst one = 1\nconst two = 2\nconst name = 3\ntype Names map[int]string\ntype User struct{ name string }\nfunc a() map[int]string { return map[int]string{one: "a"} }\nfunc b() Names { return Names{two: "b"} }\nfunc c() User { return User{name: "c"} }', ['a -> one', 'b -> two', '!c -> name', '-name']],
+    ['a method that only makes a type fit an interface', 'package main\ntype look interface { error; look() }\ntype a struct{}\nfunc (x a) Error() string { return "" }\nfunc (x a) look() {}\nfunc Find() error { return a{} }\nfunc Is(e error) bool { _, ok := e.(look); return ok }', ['?a.look']],
   ],
   java: [
     ['a constant of an interface that holds a lambda', 'public interface Con {\n  Con NOP = t -> { };\n  static Con nop() { return NOP; }\n  void accept(int t);\n}', ['Con.nop -> Con.NOP']],
     ["a class that the system starts", "class Start {\n  public static void main(String[] args) { }\n}\nclass Gone { }", ["?Start", "-Gone"]],
     ["a class with a test", {"RunTest.java": "class RunTest {\n  @Test void works() { }\n}"}, ["?RunTest"]],
+    ['a function in a variable whose value starts on the next line', 'import java.util.function.*;\npublic class A {\n  public static void go() {\n    Predicate<String> isMock =\n        t -> { return t.isEmpty(); };\n    Predicate<String> gone =\n        t -> { return false; };\n    run(isMock);\n  }\n  static void run(Object o) {}\n}', ['A.go -> A.isMock', '-gone']],
+    ['a method that the base asks for', 'abstract class Base { abstract boolean can(); }\nclass Sub extends Base { @Override boolean can() { return true; } }', ['?Base.can', '?Sub.can']],
   ],
   kotlin: [
     ["names imported from a private object", {"A.kt": "package x\n\nimport x.Coll.Sup.NAME\nimport x.Coll.Sup.has\n\nclass Coll {\n    fun go(s: String): Boolean = s.has() && NAME == s\n    private object Sup {\n        const val NAME = \"a\"\n        fun String.has(): Boolean = true\n    }\n}"}, ["Coll.go -> Coll.Sup.NAME"]],
+    ['functions named get, set and init', 'class Box {\n  operator fun get(key: Int): Int = key\n  operator fun set(key: Int, value: Int) {}\n  private fun init(name: String): Int = 1\n  val a = init("a")\n  val size: Int get() = 1\n  fun go(): Int { set(1, 2); return get(1) }\n}', ['Box.go -> Box.get', 'Box.go -> Box.set', 'Box -> Box.init']],
+    ['a local variable with the name of a function', 'fun factory(): Int = 1\nfun make(): Int = 2\nfun two(): Int {\n  val factory = make()\n  return factory\n}', ['two -> make', '!two -> factory']],
   ],
   mojo: [
     ['the keys of a map', 'alias ONE = 1\nfn go():\n    var d = {ONE: 1}\n', ['go -> ONE']],
@@ -160,12 +170,24 @@ const FOUND: Record<string, Case[]> = {
     ["a module with its own file name", {"Cargo.toml": "[package]\nname = \"one\"", "src/lib.rs": "#[path = \"unix.rs\"]\nmod imp;\npub fn go() { imp::open(); }", "src/unix.rs": "pub(crate) fn open() {}"}, ["src/lib.rs::go -> src/unix.rs::open"]],
     ["a name from a module that has another name here", {"Cargo.toml": "[package]\nname = \"one\"", "src/lib.rs": "mod run;\nmod user;", "src/run.rs": "pub(crate) fn plain() {}", "src/user.rs": "use crate::{run as task};\npub fn dump() { use task::plain; plain(); }"}, ["src/user.rs::dump -> src/run.rs::plain"]],
     ["a method behind NonNull", "use std::ptr::NonNull;\nstruct Block { a: i32 }\nimpl Block { fn close(&self) {} }\nstruct List { head: NonNull<Block> }\nimpl List { fn go(&self) { unsafe { self.head.as_ref().close() } } }", ["List.go -> Block.close"]],
+    ['use inside a module for tests, next to the same use in the file', { 'src/lib.rs': 'mod a;\nmod utils;\npub fn top() { a::one(); }', 'src/utils.rs': 'pub(crate) fn assert_out(a: u8) {}', 'src/a.rs': 'use super::utils;\npub(crate) fn one() { utils::assert_out(1); }\n#[cfg(test)]\nmod tests {\n    use super::utils;\n    #[test]\n    fn two() {}\n}' }, ['src/a.rs::one -> src/utils.rs::assert_out']],
+    ['another name for a module inside the file', 'mod deep { pub(crate) mod more { pub(crate) fn run1() {} } }\nuse deep::more as m;\npub fn r() { m::run1(); }', ['r -> run1']],
+    ['a module with the name of a local variable', { 'src/lib.rs': 'mod headers;\npub fn add(te: u8) {\n    let headers = 1;\n    headers::is_it(te);\n}', 'src/headers.rs': 'pub(super) fn is_it(t: u8) -> bool { true }' }, ['src/lib.rs::add -> src/headers.rs::is_it']],
+    ['what a method with a type of its own returns', 'pub struct Holder<W> { w: W }\nimpl<W> Holder<W> {\n    pub fn new(w: W) -> Holder<W> { Holder { w } }\n    pub fn take(self) -> Result<W, u8> { Ok(self.w) }\n}\nstruct Mark;\nimpl Mark { fn by_take(&self) {} }\npub fn t() {\n    let w = Holder::new(Mark);\n    w.take().unwrap().by_take();\n}', ['?Mark.by_take']],
+    ['a choice of patterns is no closure', 'fn code(e: E) -> u8 {\n    match e {\n        E::A { .. } | E::B { .. } => { 1 }\n    }\n}\nfn four() {\n    fn handle(a: u8) {}\n    post(handle);\n}', ['four -> handle']],
+    ['a trait for a type from outside', 'pub(crate) trait Mut<T> { fn with_mut(&mut self); }\nimpl<T> Mut<T> for AtomicPtr<T> { fn with_mut(&mut self) {} }\npub fn go(a: &mut AtomicPtr<u8>) { a.with_mut(); }', ['go -> AtomicPtr.with_mut', '?Mut.with_mut']],
   ],
   swift: [
     ['the keys of a map', 'struct A {\n  private let host = "a"\n  func go() -> Int { [host: 1].count }\n}', ['A.go -> A.host']],
     ['code inside a raw text', 'private let sep = ","\nprivate let other = ","\nprivate let last = ","\nfunc go() -> String { #"a "b" \\#(sep)"# }\nfunc more() -> String { #"""\n  it\'s "" \\#(other)\n  """# + last }', ['go -> sep', 'more -> other', 'more -> last']],
     ['a test that the library runs', '@Suite(.tags(.x), .serialized)\n@MainActor\nstruct CheckTests {\n  @Test(\n    "long name",\n    arguments: [1, 2]\n  )\n  func check(_ a: Int) {}\n}', ['?CheckTests', '?CheckTests.check']],
     ["a private value in a text with its own marks", "struct Gen {\n  private let one = \"1\"\n  private let two = \"2\"\n  func go() -> [String] { [#\"a \\(two) \\#(one)\"#] }\n}", ["Gen.go -> Gen.one"]],
+  ],
+  csharp: [
+    ['the values in braces after new belong to the new object', 'class Other { public string Name { get; set; } public Other Next { get; set; } }\nclass Box {\n  public string Name { get; set; }\n  private string Kept { get; set; }\n  public Other Make() { return new Other { Name = "a", Next = new Other { Name = "b" } }; }\n  public object Plain() { return new { Kept = 1 }; }\n  public Other Short() { Other o = new() { Name = "c" }; return o; }\n}', ['Box.Make -> Other.Name', 'Box.Make -> Other.Next', '!Box.Make -> Box.Name', '!Box.Short -> Box.Name', '?Other.Name', '-Kept']],
+  ],
+  ruby: [
+    ['a local variable with the name of a method', 'def app\n  1\nend\ndef make\n  2\nend\ndef go\n  app = lambda { |env| [app, make] }\n  app\nend\ntask :x do\n  app = make\n  puts app\nend\ndef other\n  app\nend', ['go -> make', '!go -> app', '!__file__ -> app', 'other -> app']],
   ],
 };
 
@@ -226,4 +248,12 @@ it('the same links come from files with Windows line ends', async () => {
   }
   expect(graphs[0].edges.length).toBeGreaterThan(2);
   expect(graphs[1]).toEqual(graphs[0]);
+});
+
+it('words in the text of a Swift attribute do not make a type private', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'language-links-'));
+  roots.push(root);
+  writeFileSync(join(root, 'A.swift'), '@available(*, deprecated, message: "private = old") public struct Pub { }');
+  const graph = buildGraph(await parseProject(root, { useCache: false }), root);
+  expect(graph.getNodeAttribute('A.swift::Pub', 'exported')).toBe(true);
 });
