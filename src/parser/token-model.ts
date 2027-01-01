@@ -19,6 +19,7 @@ export type Chain =
   | ['argument', Chain, label: string, at: number] // what a Swift function takes there
   | ['label', Chain, string]           // the field that `name:` sets in Swift's `User(name: "a")` and Go's `User{name: "a"}`
   | ['joined', string[]]               // in C, a name that a macro puts together with `##`; a parameter of the macro is ''
+  | ['maybe', Chain]                   // a name that is a variable here, and can still mean the function
   | ['parent', string]
   | ['any', Chain[]]
   | ['list', Chain[]]                  // what is written between its brackets
@@ -69,6 +70,8 @@ export interface TokenFacts {
   macros?: string[];
   /** In C, functions that stand without a body, as in a header, and in Dart, the extensions. */
   partial?: string[];
+  /** In C++, the class whose members `TEST_F(Fixture, Name) {...}` can use. */
+  fixtures?: Record<string, string[]>;
   /** In C, the paths in its `#include` lines, as they are written, with their `"` or `<`. */
   includes?: string[];
   /** In Rust, `#[path = "unix.rs"] mod imp;`, where each kind of build can have its own. */

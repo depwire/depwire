@@ -120,6 +120,8 @@ const CASES: Record<string, Case[]> = {
 /** Cases that came up in real projects, where used code was called unused. */
 const FOUND: Record<string, Case[]> = {
   c: [
+    ["a prototype inside a function", "int init_a(int i) { return 1; }\nint go(int i) {\n  extern int init_a(int);\n  return init_a(i);\n}", ["go -> init_a"]],
+    ["a macro that runs in front of an if", "int take(int a) { return a; }\nvoid go(int i) {\n  int size = 0;\n#define GET(stat) take(stat);\n  GET(size)\n  GET(i)\n  GET(size)\n  GET(i)\n#undef GET\n\n  if (i) {\n    take(i);\n  }\n  if (size) {\n    take(size);\n  }\n}", ["go -> GET", "GET -> take", "go -> take"]],
     ['a name that a macro puts together', 'static int fs__link(int* r) { return 1; }\nstatic int fs__other(int* r) { return 2; }\n#define RUN(lc) fs__##lc(r)\nint work(int* r) { return RUN(link); }', ['?fs__link', '-fs__other']],
     ['a name with the parameter in front', 'static int a_init(void) { return 1; }\n#define START(n) n##_init()\nint work(void) { return START(a); }', ['?a_init']],
     ['a macro that stands in for a function in some builds', { 'loop.h': '#ifdef __linux__\nint ring_close(int fd);\n#else\n#define ring_close(fd) 0\n#endif', 'linux.c': '#include "loop.h"\nint ring_close(int fd) { return fd; }', 'fs.c': '#include "loop.h"\nint stop(int fd) { return ring_close(fd); }' }, ['fs.c::stop -> linux.c::ring_close', 'fs.c::stop -> loop.h::ring_close']],
@@ -130,10 +132,16 @@ const FOUND: Record<string, Case[]> = {
     ['a call through a header that is only read in part reaches the C file with the body', { 'include/lib.h': 'struct timer {\n   * By default, a timer, when it runs, is not starting\n   * (is ignoring) others in it\'s group.\n   * This flag will override this on systems that support it.\nAPI int size(char* text);\nAPI int open_it(void);', 'src/lib.c': '#include "lib.h"\nint size(char* text) { return 1; }', 'src/unix/os.c': '#include "lib.h"\nint open_it(void) { return 1; }', 'src/win/os.c': '#include "lib.h"\nint open_it(void) { return 2; }', 'main.c': '#include "lib.h"\nint main(void) { return size("a") + open_it(); }' }, ['main.c::main -> src/lib.c::size', '?src/unix/os.c::open_it', '?src/win/os.c::open_it']],
   ],
   cpp: [
+    ["names in a template list of a value", "struct Mark {}; struct Third {};\nint first(int) { return 1; }\nint second(int) { return 1; }\ntemplate<class... A> struct Exact { static const int value = 1; };\ntemplate<int (*F)(int), int (*G)(int), class T> int run() { return F(1); }\nint go() { int v = Exact<int, Mark, Third>::value; auto w = run<first, second, int>(); return v + w; }", ["go -> Mark", "go -> Third", "go -> first", "go -> second"]],
+    ["a call on a template parameter with a long name", "namespace { struct Dates { void on_date() {} void on_time() {} }; }\ntemplate <typename Handler> void read(Handler&& handler) { handler.on_date(); }\nvoid go() { auto f = [](auto&& x) { x.on_time(); }; }", ["?Dates.on_date", "?Dates.on_time"]],
+    ["a name of a template parameter that is also a type elsewhere", "struct Args {};\nstruct Box { Args all; };\ntemplate <typename... Args> void make(Args&&... args) {}", ["!make -> Args"]],
+    ["a test that runs in its class", "namespace db {\nvoid Repair(int a) {}\nclass Files { public: void Repair() { ::db::Repair(1); } };\nTEST_F(Files, One) {\n  Repair();\n}\n}", ["!db.TEST_F -> db.Repair", "?db.Files.Repair"]],
     ['a constant as the size of a field', 'static const int kCount = 4;\nclass Cache {\n  int parts_[kCount];\n public:\n  int size() { return kCount; }\n};', ['Cache.size -> kCount', '!Cache.size -> Cache.kCount']],
     ['a local variable with the name of a function', 'int out() { return 1; }\nint begin() { return 1; }\nint last() { return 1; }\nint go(int b) {\n  auto out = b;\n  auto* begin = &b;\n  int x = 1, last = 2;\n  return last;\n}\nint two(int b) {\n  auto x = b, last = x + 1;\n  return last;\n}', ['!go -> out', '!go -> begin', '!go -> last', '!two -> last']],
   ],
   dart: [
+    ["an extension with only an operator", "extension _Minus on String { String operator -(String o) => o; }\nextension _Dead on int { int get never => 1; }\nvoid main() { print('a' - 'b'); }", ["?_Minus", "-_Dead"]],
+    ["a call on a dynamic value", "class _A { void run() {} }\nvoid main() { dynamic a = _A(); a.run(); }", ["?_A.run"]],
     ['a constructor in a part file', { 'lib.dart': "part 'tick.dart';\nvoid go() { print(_Tick(1)); }", 'tick.dart': "part of 'lib.dart';\nclass _Tick {\n  const _Tick(this.a);\n  final int a;\n}" }, ['lib.dart::go -> tick.dart::_Tick']],
     ['a part that uses the library', { 'lib.dart': "part 'tick.dart';\nint _limit() => 1;", 'tick.dart': "part of 'lib.dart';\nint go() => _limit();" }, ['tick.dart::go -> lib.dart::_limit']],
     ['the keys of a map', 'const _one = 1;\nconst _two = 2;\nvoid go() { print({_one: 1, _two: 2}); }', ['go -> _one', 'go -> _two']],
@@ -142,6 +150,7 @@ const FOUND: Record<string, Case[]> = {
     ['the constructor part of a class with its fields in the head', 'class Base { Base(this.a); final int a; }\nclass Sprite(final int region) extends Base {\n  this : super(_empty);\n  static final int _empty = 1;\n}', ['Sprite -> Sprite._empty']],
   ],
   go: [
+    ["a function after a range with its name", "package main\nfunc gb(i int) int { return i }\nfunc main() { v := []int{1}; for _, gb := range v { _ = gb }; gb(2) }", ["main -> gb"]],
     ['the keys of a map, and not the fields of a struct', 'package main\nconst one = 1\nconst two = 2\nconst name = 3\ntype Names map[int]string\ntype User struct{ name string }\nfunc a() map[int]string { return map[int]string{one: "a"} }\nfunc b() Names { return Names{two: "b"} }\nfunc c() User { return User{name: "c"} }', ['a -> one', 'b -> two', '!c -> name', '-name']],
     ['a method that only makes a type fit an interface', 'package main\ntype look interface { error; look() }\ntype a struct{}\nfunc (x a) Error() string { return "" }\nfunc (x a) look() {}\nfunc Find() error { return a{} }\nfunc Is(e error) bool { _, ok := e.(look); return ok }', ['?a.look']],
   ],
@@ -161,6 +170,10 @@ const FOUND: Record<string, Case[]> = {
     ['the keys of a map', 'alias ONE = 1\nfn go():\n    var d = {ONE: 1}\n', ['go -> ONE']],
   ],
   rust: [
+    ["a function after a closure with its name", "fn aa(b: u8) -> u8 { b }\nfn bb(b: u8) -> u8 { b }\npub fn a(v: Vec<u8>) -> u8 { let t = v.iter().map(|aa| *aa); aa(1) }\npub fn b(v: Vec<u8>) -> u8 { v.iter().for_each(|bb| { drop(bb); }); bb(1) }", ["a -> aa", "b -> bb"]],
+    ["a function after a pattern with its name", "fn dd(b: u8) -> u8 { b }\nfn ee(b: u8) -> u8 { b }\npub fn d(v: Option<u8>) -> u8 { if let Some(dd) = v { return dd; } dd(1) }\npub fn e(v: Option<u8>) -> u8 { match v { Some(ee) => ee, None => ee(1) } }", ["d -> dd", "e -> ee"]],
+    ["a variable with its value from a closure", "struct Info {}\nimpl Info { fn made(&self) {} }\nfn find(f: impl Fn(u8) -> bool) -> Info { Info {} }\npub fn go() { let one = find(|x| x == 1); one.made(); }", ["go -> Info.made"]],
+    ["a value out of if let", "struct Info {}\nimpl Info { fn made(&self) {} }\nstruct Top { info: Option<Info> }\nimpl Top { pub fn go(&self) { let one = if let Some(ref info) = self.info { info } else { return; }; one.made(); } }", ["Top.go -> Info.made"]],
     ['a list that is written out', 'struct Set { all: Vec<i32> }\nimpl Set {\n  fn one(&self) -> i32 { 1 }\n  fn go(&self) -> bool { for s in [self, self].iter().cloned() { s.one(); } [1, 2].iter().any(|a| *a > 1) }\n}', ['Set.go -> Set.one']],
     ['a program that does not start in src', { 'Cargo.toml': '[package]\nname = "rg"\n[[bin]]\nname = "rg"\npath = "crates/core/begin.rs"', 'crates/core/begin.rs': 'mod flags;\nfn main() { flags::go(); }', 'crates/core/flags/mod.rs': 'mod low;\npub fn go() -> i32 { crate::flags::low::raw() }', 'crates/core/flags/low.rs': 'pub(super) fn raw() -> i32 { 1 }' }, ['crates/core/flags/mod.rs::go -> crates/core/flags/low.rs::raw', 'crates/core/begin.rs::main -> crates/core/flags/mod.rs::go']],
     ['a function passed on under another name', { 'src/main.rs': 'mod flags;\nfn main() { flags::build(); }', 'src/flags/mod.rs': 'pub(crate) use crate::flags::{\n  bash::make as build,\n};\nmod bash;', 'src/flags/bash.rs': 'pub(crate) fn make() {}' }, ['src/main.rs::main -> src/flags/bash.rs::make']],
@@ -184,9 +197,13 @@ const FOUND: Record<string, Case[]> = {
     ["a private value in a text with its own marks", "struct Gen {\n  private let one = \"1\"\n  private let two = \"2\"\n  func go() -> [String] { [#\"a \\(two) \\#(one)\"#] }\n}", ["Gen.go -> Gen.one"]],
   ],
   csharp: [
+    ["a method after a lambda with its name", "using System.Linq;\nclass A { static int Ja(int i) { return i; }\n  public int Go(int[] v) { var t = v.Select(Ja => Ja + 1); return Ja(1); } }", ["A.Go -> A.Ja"]],
+    ["a call on a dynamic value", "class B { private class A { public void Run() {} }\n  public void Go() { dynamic a = new A(); a.Run(); } }", ["?B.A.Run"]],
     ['the values in braces after new belong to the new object', 'class Other { public string Name { get; set; } public Other Next { get; set; } }\nclass Box {\n  public string Name { get; set; }\n  private string Kept { get; set; }\n  public Other Make() { return new Other { Name = "a", Next = new Other { Name = "b" } }; }\n  public object Plain() { return new { Kept = 1 }; }\n  public Other Short() { Other o = new() { Name = "c" }; return o; }\n}', ['Box.Make -> Other.Name', 'Box.Make -> Other.Next', '!Box.Make -> Box.Name', '!Box.Short -> Box.Name', '?Other.Name', '-Kept']],
   ],
   ruby: [
+    ["a variable with the name of the method that fills it", "class A\n  def go\n    total = total()\n    puts total\n  end\n  private\n  def total; 1; end\n  def never; 1; end\nend", ["A.go -> A.total", "-never"]],
+    ["a regular expression at the start of a line", "class B\n  def self.a(url)\n    /it's/.match(url)\n  end\n  def go\n    helper(1)\n    'it'\n  end\n  def helper(x); x; end\nend", ["B.go -> B.helper"]],
     ['a local variable with the name of a method', 'def app\n  1\nend\ndef make\n  2\nend\ndef go\n  app = lambda { |env| [app, make] }\n  app\nend\ntask :x do\n  app = make\n  puts app\nend\ndef other\n  app\nend', ['go -> make', '!go -> app', '!__file__ -> app', 'other -> app']],
   ],
 };

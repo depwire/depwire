@@ -151,6 +151,7 @@ class Resolver {
     if (this.is('rust', 'mojo')) for (const item of file.tokens!.imports) if (item.alias) this.known.add(item.alias);
     for (const id of file.tokens!.macros ?? []) this.macros.add(id);
     for (const id of file.tokens!.partial ?? []) this.partial.add(id);
+    for (const [id, names] of Object.entries(file.tokens!.fixtures ?? {})) this.fixtures.set(id, names);
     const members: SymbolNode[] = [];
     // What is in a C++ namespace is used without an object.
     const spaces = new Set(this.is('cpp') ? file.symbols.filter(symbol => symbol.kind === 'module').map(symbol => symbol.id) : []);
@@ -1206,6 +1207,7 @@ class Resolver {
     if (!name || depth > 8) return [];
     if (name === '=>') return [{ kind: 'result', file, type: parts[0] ?? [''] }];
     // `T extends Closeable` has what Closeable has, and is a class of this project as well when Closeable is not from here.
+    if (name === '?' && !parts.length) return [];
     if (name === '?') { const known = this.type(file, parts[0], depth + 1); return known.every(value => value.kind === 'outside') ? [] : known; }
     if (['[]', '{}', '()'].includes(name)) return [{ kind: 'holder', file, name, parts }];
     const path = name.split('.');
@@ -1449,6 +1451,16 @@ class Resolver {
     return this.is('cpp', 'java', 'csharp', 'dart') && this.membersOf(known, name).some(symbol => this.memberOf.get(symbol.id)?.name === name);
   }
 
+  /** The macro makes the body of `TEST_F(Fixture, Name) {...}` a function of that class, or of one that extends it. */
+  private isInFixture(file: string, inside: string, name: string): boolean {
+    for (const fixture of this.fixtures.get(inside) ?? []) {
+      const found = this.find(file, fixture);
+      const classes = found === 'outside' ? [] : found.flatMap(symbol => this.classOfSymbol.get(symbol.id) ?? []);
+      if (classes.some(known => !this.isConstructor(known, name) && this.membersOf(known, name).length || this.fieldsOf(known, name).length)) return true;
+    }
+    return false;
+  }
+
   private nameValue(file: string, name: string, inside?: string, blocks?: Chain[]): Value[] {
     for (const block of blocks ?? []) for (const object of this.value(file, block)) {
       if (object.kind === 'object' && (this.membersOf(object.of, name).length || this.fieldsOf(object.of, name).length)) return this.memberValue(file, object, name);
@@ -1458,6 +1470,7 @@ class Resolver {
         if ((!this.isConstructor(known, name) && this.membersOf(known, name, this.isOnClass(inside)).length) || this.fieldsOf(known, name).length) return this.memberValue(file, { kind: this.isOnClass(inside) ? 'class' : 'object', of: known }, name);
       }
     }
+    if (inside && this.isInFixture(file, inside, name)) return [];
     if (this.is('cpp') && name === 'std') return [{ kind: 'outside' }];
     const found = this.find(file, name);
     if (found === 'outside') return [{ kind: 'outside' }];
@@ -1663,6 +1676,11 @@ class Resolver {
   /** The symbols that a use refers to, or undefined when that is not known. */
   private targets(file: string, chain: Chain, isCalled: boolean, size?: number): Set<string> | undefined {
     const result = new Set<string>();
+    if (chain[0] === 'maybe') {
+      const name = chain[1][1] as string;
+      for (const id of this.known.has(name) ? this.targets(file, chain[1], isCalled, size) ?? [] : []) this.addPossible(id, this.place.source, this.place.line);
+      return result;
+    }
     if (chain[0] === 'parent' || chain[0] === 'self') {
       // `new Shape() {...}` and `object : Shape {...}`
       if (chain[0] === 'self' && !isCalled && this.symbols.get(chain[1])?.name.startsWith('<anonymous:')) result.add(chain[1]);
@@ -1689,6 +1707,7 @@ class Resolver {
           if (this.fieldsOf(known, name).length) return result;
         }
       }
+      if (chain[2] && this.isInFixture(file, chain[2], name)) return undefined;
       const found = this.find(file, name);
       if (found === 'outside') return result;
       const usable = this.is('kotlin') && isCalled && found.some(symbol => this.isAdded(symbol)) ? this.fittingHere(found, chain[2] ?? this.place.source, size, (chain[3] ?? []).flatMap(block => this.value(file, block)).flatMap(value => value.kind === 'object' ? [value.of] : [])) : found;
@@ -1908,6 +1927,7 @@ class Resolver {
     else for (const other of near.length ? near : bodies) this.addPossible(other.id, source, line);
   }
   private readonly partial = new Set<string>();
+  private readonly fixtures = new Map<string, string[]>();
 
   /** In Rust, the same class or method in a file next to this one, such as `trace_mock.rs`: each kind of build can have its own. */
   private twinsOf(id: string): string[] {

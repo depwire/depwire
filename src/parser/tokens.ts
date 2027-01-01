@@ -285,7 +285,8 @@ class Tokenizer {
       return { kind: 'symbol', text: symbol[1] ?? symbol[2], ...start };
     }
     const isValue = before !== undefined && (before.kind === 'number' || before.kind === 'text' || before.kind === 'symbol'
-      || (before.kind === 'word' ? !RUBY_BEFORE_VALUE.has(before.text) : ')]}'.includes(before.text)));
+      || (before.kind === 'word' ? !RUBY_BEFORE_VALUE.has(before.text) 
+        : ')]}'.includes(before.text) && !(source[this.at] === '/' && before.line < this.line && !/\s/.test(source[this.at + 1] ?? ' ') && /^\s*$/.test(source.slice(source.lastIndexOf('\n', this.at - 1) + 1, this.at)))));
     const hasSpace = /\s/.test(source[this.at - 1] ?? ' ') && !/\s/.test(source[this.at + 1] ?? ' ');
     const canBeText = !isValue || (before!.kind === 'word' && hasSpace);
     const char = source[this.at];

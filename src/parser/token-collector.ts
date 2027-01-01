@@ -245,6 +245,7 @@ class Collector {
       const result = this.text(end) === '->' ? this.type(end + 1) : undefined;
       return { type: ['=>', result?.type ?? ['']], end: result?.end ?? end };
     }
+    if (text === 'dynamic' && this.is('csharp', 'dart') || (text === 'mixed' || text === 'object') && this.is('php')) return { type: ['?'], end: this.afterTypeMarks(index + 1) };
     if (TYPE_PREFIXES.has(text) && this.language.keywords.has(text) && !(text === 'static' && name === 'php')) return this.type(index + 1);
     if (this.language.keywords.has(text) && !this.language.plain.has(text) && !this.language.self.has(text)
       && !['unsigned', 'signed', 'decimal', 'ulong', 'ushort', 'sbyte', 'nint', 'nuint', 'dynamic'].includes(text)) return undefined;
@@ -318,6 +319,7 @@ class Collector {
       at++;
       if (this.text(at - 1) === 'try' && ['!', '?'].includes(this.text(at))) at++;
     }
+    if (this.is('rust') && this.text(at) === 'if' && this.text(at + 1) === 'let') return this.branchValue(at + 2);
     const step = this.chain(at);
     if (!step) {
       const token = this.tokens[at];
@@ -333,6 +335,17 @@ class Collector {
     }
     if (!next || ENDINGS.has(next) || this.isNewLine(step.end) || this.isWord(step.end)) return step.chain;
     return ['==', '!=', '<', '>', '<=', '&&', '!'].includes(next) ? BASIC : UNKNOWN;
+  }
+
+  /** Rust: `if let Some(user) = value { user } else { return }` */
+  private branchValue(at: number): Chain {
+    const close = this.after(at + 1);
+    if (!/^(?:Some|Ok|Err)$/.test(this.text(at)) || this.text(at + 1) !== '(' || this.text(close) !== '=') return UNKNOWN;
+    const names = this.patternNames(at + 2, close - 1);
+    let open = close + 1;
+    while (open < close + 60 && !['{', ';', ''].includes(this.text(open))) open = ['(', '['].includes(this.text(open)) ? this.after(open) : open + 1;
+    const isSame = names.length === 1 && this.text(open) === '{' && this.text(open + 1) === this.text(names[0]) && this.text(open + 2) === '}';
+    return isSame ? ['item', this.value(close + 1)] : UNKNOWN;
   }
 
   /** What comes after `condition ?`, or after `value ||`. */
@@ -426,10 +439,12 @@ class Collector {
       // In Java a variable and a method can share a name, and brackets mean the method.
       const isFunction = this.text(end) === '(' && (this.is('java') || (this.is('kotlin') && this.names.get(text)?.[0] === 'typed' && !['=>', '', 'suspend'].includes((this.names.get(text) as [string, NamedType])[1][0])));
       // `headers::read()` means the module, also where a variable has that name.
-      const known: Chain | undefined = isFunction ? undefined : (this.text(end) === '::' && this.is('rust', 'cpp') ? undefined : this.names.get(text)) ?? (bound ? ['typed', bound.type] : undefined);
+      const known: Chain | undefined = isFunction ? undefined : (this.text(end) === '::' && this.is('rust', 'cpp') || this.text(end) === '(' && this.is('ruby') && !this.isNewLine(end) ? undefined : this.names.get(text)) ?? (bound ? ['typed', bound.type] : undefined);
       const owner = this.is('ruby') && text === 'new' ? this.around.at(-1) : undefined;
       // Ruby's `new` in a method of the class itself.
       if (owner && !known) { if (source) this.use(source, token, ['self', owner.symbol.id], true); return { chain: ['make', ['self', owner.symbol.id]], end: this.text(end) === '(' ? this.after(end) : end }; }
+      // The function with the same name is meant where the variable can't be called, or is out of sight.
+      if (source && known && this.names.has(text) && this.text(end) === '(' && !this.isNewLine(end)) this.use(source, token, ['maybe', this.bare(text)], true, end);
       if (source && !known && this.is('ruby') && this.around.length) this.useAny(source, token, ['self', this.around.at(-1)!.symbol.id], end);
       chain = known ?? this.bare(text);
       const attribute = this.settings.get(index);
@@ -905,6 +920,7 @@ class Collector {
   private findOwners(): void {
     const byLine = new Map<number, number[]>();
     const defines = new Set(this.tokens.flatMap(token => token.define ? [`${token.line} ${token.define.name}`] : []));
+    const macros = new Set(this.tokens.flatMap(token => token.define ? [token.define.name] : []));
     this.tokens.forEach((token, index) => {
       if (token.kind !== 'word' && token.kind !== 'symbol') return;
       const list = byLine.get(token.line);
@@ -917,6 +933,8 @@ class Collector {
       if (this.is('java', 'kotlin') && symbol.name.startsWith('<anonymous:')) { this.findAnonymous(symbol, byLine.get(symbol.startLine) ?? [], taken); continue; }
       // `#define RUN(x)` has its own place, and the next RUN is a use.
       if (defines.has(`${symbol.startLine} ${symbol.name}`)) continue;
+      // `RUN(a) RUN(b) if (c) {` in a function reads like a function with the name RUN.
+      if (macros.has(symbol.name) && this.symbols.some(item => item.kind === 'function' && item.name !== symbol.name && item.startLine < symbol.startLine && item.endLine >= symbol.endLine)) continue;
       const name = this.findName(symbol, byLine, taken);
       if (name === undefined) continue;
       taken.add(name);
@@ -994,7 +1012,28 @@ class Collector {
   /** `<T: Shape>` and `where T: Shape`: what is known of a type that can be any. */
   private readonly bounds = new Map<string, Array<{ start: number; end: number; type: NamedType }>>();
 
+  /** C++'s `template <typename Handler>`: a Handler can be any type. */
+  private findTemplates(): void {
+    for (let index = 0; index < this.tokens.length; index++) {
+      if (this.text(index) !== 'template' || this.text(index + 1) !== '<') continue;
+      const close = this.afterGeneric(index + 1);
+      if (close <= index + 2) continue;
+      let end = close;
+      while (end < close + 300 && end < this.tokens.length && !['{', ';'].includes(this.text(end))) end = this.text(end) === '(' ? this.after(end) : end + 1;
+      // `Box(T a) : a{a}, b{1} { ... }`
+      while (this.text(end) === '{' && ['{', ','].includes(this.text(this.after(end)))) { end = this.after(end); while (end < this.tokens.length && !['{', ';'].includes(this.text(end))) end++; }
+      end = this.after(end) - 1;
+      for (let at = index + 2; at < close - 1; at = this.nextPiece(at, close - 1)) {
+        if (!['typename', 'class'].includes(this.text(at))) continue;
+        const name = this.text(at + 1) === '...' ? at + 2 : at + 1;
+        if (!this.isName(name) || ![',', '>', '='].includes(this.text(name + 1))) continue;
+        this.bounds.set(this.text(name), [{ start: index, end, type: ['?'] }, ...this.bounds.get(this.text(name)) ?? []]);
+      }
+    }
+  }
+
   private findBounds(): void {
+    if (this.is('cpp')) { this.findTemplates(); return; }
     if (!this.is('rust', 'java', 'kotlin', 'swift', 'csharp', 'dart', 'go', 'mojo')) return;
     const found: Array<[string, { start: number; end: number; type: NamedType }]> = [];
     const readList = (from: number, to: number, start: number, end: number): void => {
@@ -1226,7 +1265,15 @@ class Collector {
     // .NET runs `static User() {...}` by itself.
     if (this.is('csharp') && this.text(name - 1) === 'static') facts.open.push([symbol.id, symbol.startLine]);
     if (language.family === 'c' && (symbol.kind === 'function' || symbol.kind === 'method' && !symbol.scope) && this.text(name + 1) === '(' && this.text(this.after(name + 1)) !== '{' && this.text(owner.body) !== '{') (facts.partial ??= []).push(symbol.id);
-    if (this.is('dart') && this.text(name - 1) === 'extension') (facts.partial ??= []).push(symbol.id);
+    if (this.is('cpp') && symbol.kind === 'function' && this.text(name + 1) === '(' && this.isWord(name + 2) && this.text(name + 3) === ',' && this.isWord(name + 4) && this.text(name + 5) === ')' && this.text(name + 6) === '{') {
+      const known = (facts.fixtures ??= {})[symbol.id] ??= [];
+      if (!known.includes(this.text(name + 2))) known.push(this.text(name + 2));
+    }
+    if (this.is('dart') && this.text(name - 1) === 'extension') {
+      (facts.partial ??= []).push(symbol.id);
+      // `a - b` can use the operator of an extension, and doesn't say so.
+      if (this.tokens.slice(owner.body, this.after(owner.body)).some(token => token.text === 'operator')) facts.open.push([symbol.id, symbol.startLine]);
+    }
     if (language.family === 'c' && symbol.kind === 'function' && this.isRunByItself(name)) facts.open.push([symbol.id, symbol.startLine]);
     const isRun = owner.marks.some(mark => mark && !QUIET_MARKS.has(mark)) || language.entries.test(symbol.name);
     // Who runs `static void main` or an `@Test` method uses its class too.
@@ -1466,7 +1513,15 @@ class Collector {
       from = ['[', '('].includes(this.text(from)) ? this.after(from) : from + 1;
     }
     const type = from < name ? this.type(from) : undefined;
-    return [name, type && type.end === name ? ['typed', type.type] : UNKNOWN];
+    return [name, type && type.end === name && !(this.is('cpp') && type.type[0] === 'auto') ? ['typed', type.type] : UNKNOWN];
+  }
+
+  /** The last index of a block, or the index after a value. */
+  private valueStop(body: number): number {
+    if (this.text(body) === '{') return this.after(body) - 1;
+    let end = body;
+    for (; end < this.tokens.length && ![',', ';', ')', ']', '}'].includes(this.text(end)); end++) if (['(', '[', '{'].includes(this.text(end))) end = this.after(end) - 1;
+    return end;
   }
 
   /** Names declared from `start` on are gone after the block or the value that follows `at`. */
@@ -1476,9 +1531,8 @@ class Collector {
     if (this.text(body) === '->' && this.text(body + 1) !== '{') while (this.is('cpp') && body < at + 20 && this.text(body) !== '{') body++;
     if (this.text(body) === '=>' || (this.text(body) === '->' && !this.is('cpp'))) body++;
     else if (this.text(body) !== '{') return;
-    let end = this.after(body) - 1;
-    if (this.text(body) !== '{') for (end = body; end < this.tokens.length && ![',', ';', ')', ']', '}'].includes(this.text(end)); end++) if (['(', '[', '{'].includes(this.text(end))) end = this.after(end) - 1;
-    while (this.text(end + 1) === 'else') { let next = end + 2; while (next < end + 40 && this.text(next) !== '{') next++; if (this.text(next) !== '{') break; end = this.after(next) - 1; }
+    let end = this.valueStop(body);
+    while (this.text(end + 1) === 'else' && !this.is('rust')) { let next = end + 2; while (next < end + 40 && this.text(next) !== '{') next++; if (this.text(next) !== '{') break; end = this.after(next) - 1; }
     this.scopes.set(start, Math.max(end, this.scopes.get(start) ?? 0));
   }
 
@@ -1559,7 +1613,7 @@ class Collector {
           this.findLoop(index);
           if (!language.noBraces) this.addLoopScope(index);
           break;
-        case 'if': case 'switch': if (this.is('go')) this.addLoopScope(index); break;
+        case 'if': case 'switch': if (this.is('go', 'rust')) this.addLoopScope(index); break;
         case 'catch':
           if (this.text(index + 1) === '(' && language.typed === 'colon') this.readParameters(index + 1);
           break;
@@ -1599,7 +1653,7 @@ class Collector {
   private addLoopScope(index: number): void {
     let at = this.text(index + 1) === '(' ? this.after(index + 1) : index + 1;
     // The first brace that is not part of a value such as `User{}`.
-    while (at < index + 80 && at < this.tokens.length && this.text(at) !== ';' && !(this.text(at) === '{' && (!this.is('go') || this.tokens[at + 1]?.line !== this.tokens[at].line || this.text(at + 1) === '}'))) at = ['(', '['].includes(this.text(at)) ? this.after(at) : at + 1;
+    while (at < index + 80 && at < this.tokens.length && this.text(at) !== ';' && !(this.text(at) === '{' && (!this.is('go') || this.tokens[at + 1]?.line !== this.tokens[at].line || this.text(at + 1) === '}' || !['{', ',', ';', '.', ')', '[', '('].includes(this.text(this.after(at))) || this.text(this.after(at)) === ';' && this.text(index) === 'for'))) at = ['(', '['].includes(this.text(at)) ? this.after(at) : at + 1;
     if (this.text(at) === ';' && this.is('go')) { while (at < index + 120 && !(this.text(at) === '{' && this.tokens[at + 1]?.line !== this.tokens[at].line)) at++; }
     if (this.text(at) === '{') this.addScope(index, at);
   }
@@ -1648,7 +1702,7 @@ class Collector {
     if (before === ')') {
       const open = this.pairs[index - 1];
       if (open >= 0 && (!this.isWord(open - 1) || this.text(open - 1) === 'async' || this.text(open - 1) === 'return')) this.readParameters(open);
-    } else if (this.isName(index - 1) && !['case', ',', '.', '::'].includes(this.text(index - 2)) && !this.done.has(index - 1)) this.declared.set(index - 1, UNKNOWN);
+    } else if (this.isName(index - 1) && !['case', ',', '.', '::'].includes(this.text(index - 2)) && !this.done.has(index - 1)) { this.declared.set(index - 1, UNKNOWN); this.addScope(index - 1, index); }
   }
 
   /** `{ a, b -> ... }` and Swift's `{ a, b in ... }`. */
@@ -1690,6 +1744,7 @@ class Collector {
       names.push(...this.patternNames(at, at + 1));
     }
     for (const name of names) if (name < guard) this.declared.set(name, UNKNOWN);
+    if (names.length) this.addScope(Math.min(...names), index);
   }
 
   private patternNames(start: number, end: number): number[] {
@@ -1707,6 +1762,7 @@ class Collector {
       end = ['(', '[', '{'].includes(this.text(end)) ? this.after(end) : end + 1;
     }
     this.readParameters(index, undefined, end);
+    if (this.is('rust')) this.scopes.set(index, this.valueStop(this.text(end + 1) === '->' ? this.type(end + 2)?.end ?? end + 1 : end + 1));
     for (let at = index + 1; at < end; at++) if (this.text(at) === '(') for (const name of this.patternNames(at + 1, this.after(at) - 1)) this.declared.set(name, UNKNOWN);
     return end;
   }
@@ -1809,6 +1865,7 @@ class Collector {
     for (let index = 0; index < tokens.length; index++) {
       if (isMain) {
         while (ends.length && ends.at(-1)!.end < index) { this.around.pop(); this.back(ends.pop()!.mark); }
+        this.leaveScopes(index);
         if (this.is('ruby')) this.setWaiting(index);
         while (next < this.owners.length && this.owners[next].start <= index) {
           const owner = this.owners[next++];
@@ -1819,6 +1876,7 @@ class Collector {
           for (const name of tokens[owner.name].define?.params ?? []) this.set(name, UNKNOWN);
         }
       }
+      this.leaveScopes(index);
       this.setWaiting(index);
       if (this.resultsAt.has(index)) this.resultsAt.set(index, this.value(index));
       index = this.visitToken(index, blocks);
@@ -1826,7 +1884,11 @@ class Collector {
     if (isMain) this.around.length = 0;
   }
 
-  /** Reads one token, and returns the last index that it took. */
+  /** Before a new variable gets its value: `a = b(x => x)` sets `a` after the scope of `x`. */
+  private leaveScopes(index: number): void {
+    while (this.active.length && this.active.at(-1)!.end < index) this.leave(this.active.pop()!.mark);
+  }
+
   /** A name has its new value from the end of the assignment on. */
   private setWaiting(index: number): void {
     if (!this.waiting.length) return;
@@ -1834,9 +1896,10 @@ class Collector {
     this.waiting = this.waiting.filter(item => item.at > index);
   }
 
+  /** Reads one token, and returns the last index that it took. */
   private visitToken(index: number, blocks: number[]): number {
     const token = this.tokens[index];
-    while (this.active.length && this.active.at(-1)!.end < index) this.leave(this.active.pop()!.mark);
+    this.leaveScopes(index);
     this.setWaiting(index);
     const end = this.scopes.get(index);
     if (end !== undefined) this.active.push({ end, mark: this.undo.length });
@@ -1989,11 +2052,13 @@ class Collector {
 
   /** The index after a value that is given to a name. */
   private valueEnd(index: number): number {
-    const isCondition = this.conditions.has(this.tokens[index].line);
+    // `let a = if b { 1 } else { 2 };` is one value, and `if let a = b {` ends before the brace.
+    const isBranch = this.text(index + 1) === '=' && ['if', 'match'].includes(this.text(index + 2)) && this.is('rust');
+    const isCondition = !isBranch && this.conditions.has(this.tokens[index].line);
     let at = index + 1;
     for (; at < this.tokens.length; at++) {
       const text = this.text(at);
-      if (text === ';' || text === ')' || text === ']' || text === '}' || (text === 'else' && !this.is('kotlin'))) break;
+      if (text === ';' || text === ')' || text === ']' || text === '}' || (text === 'else' && !this.is('kotlin') && !isBranch)) break;
       if (at > index + 2 && this.isNewLine(at) && !this.language.member.has(text) && !['=', ':=', ',', '+', '-', '&&', '||', '?:', '??'].includes(this.text(at - 1))) break;
       if (text === '{' && isCondition) break;
       if (text === '(' || text === '[' || text === '{') at = this.after(at) - 1;
@@ -2148,7 +2213,7 @@ class Collector {
     const isLabelled = before === ':' && language.keywords.has(this.text(index - 2));
     if (isPointer && !['{', '}', ';', '(', ''].includes(before) && !language.keywords.has(before) && !isLabelled) return false;
     if (isPointer && before === '(' && !['=', ':'].includes(after)) return false;
-    if (after === '(' && (inClass || !this.around.length || language.family !== 'c')) return false;
+    if (after === '(' && (inClass || !this.around.length || !this.is('cpp') || before === 'extern')) return false;
     if (after === ':' && before !== '(' && !language.keywords.has(before)) return false;
     this.declared.set(type.end, ['typed', type.type]);
     // `Foo a, b;`
@@ -2160,7 +2225,7 @@ class Collector {
   /** The other names in `int min = 0, *max = 0;`. */
   private declareMore(at: number, value: Chain): void {
     for (let next = at + 1; ; next = at + 1) {
-      if (this.text(next) === '=') while (next < at + 200 && next < this.tokens.length && ![',', ';', ')', ']', '}'].includes(this.text(next))) next = ['(', '[', '{'].includes(this.text(next)) ? this.after(next) : next + 1;
+      if (this.text(next) === '=') while (next < at + 200 && next < this.tokens.length && ![',', ';', ')', ']', '}'].includes(this.text(next))) next = ['(', '[', '{'].includes(this.text(next)) ? this.after(next) : Math.max(next + 1, this.afterGeneric(next));
       if (this.text(next) !== ',') return;
       next++;
       while (this.language.family === 'c' && ['*', '&'].includes(this.text(next))) next++;
