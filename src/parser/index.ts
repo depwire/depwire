@@ -24,6 +24,7 @@ import { discoverJvmModuleRoots } from './jvm-modules.js';
 import { finalizeTypeReferences, resolveReExportChains } from './reexport-chains.js';
 import { resolveSuperCalls } from './super-calls.js';
 import { resolveNamespaceCalls } from './namespace-calls.js';
+import { resolveUsage } from './usage-resolver.js';
 import { validateParsedEdgeTargets } from './edge-validation.js';
 import { finalizeReExportLoads } from './reexport-emit.js';
 import { assertSupportedGraphFormat, GRAPH_FORMAT_VERSION } from '../graph/serializer.js';
@@ -256,6 +257,10 @@ export async function parseProject(
   }
   const typeRefResult = finalizeTypeReferences(parsedFiles);
   const edgeValidation = validateParsedEdgeTargets(parsedFiles);
+  const usageResult = resolveUsage(parsedFiles);
+  if (options?.verbose) {
+    console.error(`[Parser] Uses followed: ${usageResult.added} links added, ${usageResult.possible} symbols with possible uses`);
+  }
   if (options?.verbose && (edgeValidation.dropped || edgeValidation.retargeted)) {
     console.error(`[Parser] Edge targets: ${edgeValidation.retargeted} named exports resolved, ${edgeValidation.dropped} unproven edges recorded`);
   }

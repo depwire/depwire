@@ -1673,6 +1673,7 @@ function handleFindDeadCode(state: DepwireState, confidence: string): any {
       deadSymbols: report.deadSymbols,
       deadPercentage: report.deadPercentage,
       byConfidence: report.byConfidence,
+      possiblyUsed: report.possiblyUsed,
       symbols: report.symbols.map((s) => ({
         name: s.name,
         kind: s.kind,

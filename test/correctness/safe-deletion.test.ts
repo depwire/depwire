@@ -19,10 +19,10 @@ const FIXED: Case[] = [
   ['tsconfig alias', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();", paths({ paths: { '@/*': ['./src/*'] } })],
   ['workspace package with src', 'packages/lib/src/index.ts', 'packages/app/src/main.ts', "import { run } from '@x/lib'; run();",
     { 'package.json': '{"workspaces":["packages/*"]}', 'packages/app/package.json': '{"name":"@x/app"}', 'packages/lib/package.json': '{"name":"@x/lib"}' }],
+  ['tsconfig alias in a JavaScript file', 'src/target.ts', 'main.js', "import { run } from '@/target'; run();", paths({ allowJs: true, paths: { '@/*': ['./src/*'] } })],
 ];
 const KNOWN_GAPS: Case[] = [
   ['alias known only to Vite', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();"],
-  ['tsconfig alias in a JavaScript file', 'src/target.ts', 'main.js', "import { run } from '@/target'; run();", paths({ allowJs: true, paths: { '@/*': ['./src/*'] } })],
   ['second folder of a paths entry', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();", paths({ paths: { '@/*': ['./gen/*', './src/*'] } })],
   ['baseUrl', 'src/target.ts', 'main.ts', "import { run } from 'src/target'; run();", paths({})],
   ['package.json imports', 'target.ts', 'main.ts', "import { run } from '#target'; run();", { 'package.json': '{"name":"a","imports":{"#target":"./target.ts"}}' }],

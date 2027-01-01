@@ -116,14 +116,21 @@ describe('an import that cannot be followed', () => {
   });
 
   it.each([
-    ['a TypeScript file, no extension', 'target.ts', 'main.js', "import { run } from './target'; run();"],
-    ['a TypeScript file, .js name', 'target.ts', 'main.js', "import { run } from './target.js'; run();"],
     ['a JavaScript file, no extension', 'target.js', 'main.ts', "import { run } from './target'; run();"],
-    ['a folder index', 'lib/index.ts', 'main.js', "const lib = require('./lib'); lib.run();"],
   ])('withholds safe when the unresolved name could be %s', async (_name, file, importer, source) => {
     const result = await deleteFile({ [file]: 'export function run() { return 1; }', [importer]: source }, file);
     expect(result).toMatchObject({ safe: false, risk_level: 'medium' });
     expect(result.warnings.some(text => text.includes(importer) && text.includes('could not be resolved'))).toBe(true);
+  });
+
+  it.each([
+    ['a TypeScript file, no extension', 'target.ts', 'main.js', "import { run } from './target'; run();"],
+    ['a TypeScript file, .js name', 'target.ts', 'main.js', "import { run } from './target.js'; run();"],
+    ['a folder index', 'lib/index.ts', 'main.js', "const lib = require('./lib'); lib.run();"],
+  ])('follows an import from a JavaScript file to %s', async (_name, file, importer, source) => {
+    const result = await deleteFile({ [file]: 'export function run() { return 1; }', [importer]: source }, file);
+    expect(result).toMatchObject({ safe: false, risk_level: 'high' });
+    expect(result.broken_imports.some(item => item.file === importer)).toBe(true);
   });
 
   it('names a few files and counts the rest', async () => {

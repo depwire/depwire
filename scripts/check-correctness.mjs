@@ -46,8 +46,8 @@ const CALLERS = new Set(['function', 'method', 'class']);
 function measure(project, scope) {
   const { graph, dead } = answers(project);
   const files = [...new Set(graph.nodes.map(node => node.filePath))].filter(file => CODE.test(file)).map(file => join(project, file));
-  const options = { allowJs: true, checkJs: false, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.NodeNext,
-    moduleResolution: ts.ModuleResolutionKind.NodeNext, noEmit: true, strict: true, skipLibCheck: true, types: [] };
+  const options = { allowJs: true, checkJs: false, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Preserve,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, moduleDetection: ts.ModuleDetectionKind.Force, noEmit: true, strict: true, skipLibCheck: true, types: [] };
   const service = ts.createLanguageService({
     getScriptFileNames: () => files, getScriptVersion: () => '1',
     getScriptSnapshot: file => (existsSync(file) ? ts.ScriptSnapshot.fromString(readFileSync(file, 'utf8')) : undefined),
@@ -83,11 +83,16 @@ function measure(project, scope) {
     return found && { source, name: found.name, declaration: found };
   }
 
+  /** Lines of the second half of a getter and setter pair, which Depwire reports as one symbol. */
+  const otherHalf = new Map();
+  const covers = (node, line) => (line >= node.startLine && line <= node.endLine)
+    || (otherHalf.has(node.id) && line >= otherHalf.get(node.id)[0] && line <= otherHalf.get(node.id)[1]);
+
   /** The smallest function, method or class around a line, or the file itself. */
   function callerAt(file, line) {
     let best;
     for (const node of byFile.get(file) ?? []) {
-      if (CALLERS.has(node.kind) && node.startLine <= line && line <= node.endLine
+      if (CALLERS.has(node.kind) && covers(node, line)
         && (!best || node.endLine - node.startLine < best.endLine - best.startLine)) best = node;
     }
     return best?.id ?? `${file}::__file__`;
@@ -107,7 +112,9 @@ function measure(project, scope) {
             name = parent.name; whole = parent;
           } else if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === whole
             && ts.isPropertyAccessExpression(parent.left)) {
-            name = parent.left.name; whole = parent;
+            // `module.exports = function name` is known by its own name.
+            name = parent.left.name.text === 'exports' && item.name ? item.name : parent.left.name;
+            whole = parent;
           }
         }
         if (name && (ts.isIdentifier(name) || ts.isPrivateIdentifier(name))) found.push({ source, name, declaration: whole });
@@ -126,10 +133,69 @@ function measure(project, scope) {
       || ts.isInterfaceDeclaration(parent) || ts.isTypeAliasDeclaration(parent));
   }
 
+  /** Whether something used in a place has this function as its type, under another name or through `module.exports = require(...)`. */
+  function leadsTo(target, from, isFile) {
+    const source = program.getSourceFile(join(project, from.filePath));
+    const checker = program.getTypeChecker();
+    const names = target.declaration;
+    let found = false;
+    const visit = item => {
+      if (found) return;
+      if (ts.isIdentifier(item) || ts.isPropertyAccessExpression(item) || (ts.isCallExpression(item) && item.expression.getText(source) === 'require')) {
+        const line = lineOf(source, item.getStart(source));
+        if ((isFile || covers(from, line)) && !isDeclaration(item)) {
+          const type = checker.getNonNullableType(checker.getTypeAtLocation(item));
+          for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
+            const at = signature.declaration;
+            if (at?.getSourceFile() === target.source && at.pos >= names.pos && at.end <= names.end && (at === names || at === names.initializer || at === names.right)) { found = true; return; }
+          }
+        }
+      }
+      ts.forEachChild(item, visit);
+    };
+    if (source) visit(source);
+    return found;
+  }
+
+  /** Whether a place uses this name on something the compiler has no type for, so that it cannot judge a link from there. */
+  function isUntyped(name, from, isFile) {
+    const source = program.getSourceFile(join(project, from.filePath));
+    let found = false;
+    const visit = item => {
+      if (found) return;
+      if (ts.isPropertyAccessExpression(item) && item.name.text === name && !program.getTypeChecker().getSymbolAtLocation(item.name)) {
+        const line = lineOf(source, item.name.getStart(source));
+        if (isFile || covers(from, line)) { found = true; return; }
+      }
+      ts.forEachChild(item, visit);
+    };
+    if (source) visit(source);
+    return found;
+  }
+
+  /**
+   * Whether a name refers to another implementation. The compiler also lists the uses of every
+   * other class with the same interface or base, but calling one of them does not use this one.
+   */
+  function isAnother(token, declaration) {
+    const parent = token.parent;
+    if (!ts.isPropertyAccessExpression(parent) || parent.name !== token) return false;
+    const found = program.getTypeChecker().getSymbolAtLocation(token)?.declarations ?? [];
+    if (!found.length || found.some(item => !(item.body || item.initializer?.body))) return false;
+    if (found.some(item => item === declaration || item === declaration.initializer || (item.pos >= declaration.pos && item.end <= declaration.end && item.getSourceFile() === declaration.getSourceFile()))) return false;
+    // A method that this one overrides is still a use of this one.
+    const checker = program.getTypeChecker();
+    const bases = type => (type.isClassOrInterface() ? checker.getBaseTypes(type) : []).flatMap(base => [base, ...bases(base)]);
+    const container = ts.isClassLike(declaration.parent) ? checker.getTypeAtLocation(declaration.parent) : undefined;
+    return !(container && bases(container).some(base => found.some(item => base.symbol?.declarations?.includes(item.parent))));
+  }
+
   /** Every place that refers to a symbol. Comments and other declarations are not uses. */
   function usesOf({ source: ownSource, name, declaration }) {
     const uses = [];
     for (const symbol of service.findReferences(ownSource.fileName, name.getStart(ownSource)) ?? []) {
+      // A use of a package type is no use of our object that happens to have a member of that name.
+      const isPackageType = symbol.definition.fileName.includes('/node_modules/');
       for (const reference of symbol.references) {
         if (reference.isDefinition) continue;
         const position = reference.textSpan.start;
@@ -147,15 +213,15 @@ function measure(project, scope) {
         const line = lineOf(source, position);
         // A use inside the symbol's own body is no use, but a link from there is not wrong either.
         const inside = source === ownSource && position >= declaration.getStart(ownSource) && position < declaration.end;
-        uses.push({ file, line, isImport, inside, from: callerAt(file, line) });
+        uses.push({ file, line, isImport, inside: inside || isPackageType || isAnother(token, declaration), from: callerAt(file, line) });
       }
     }
     return uses;
   }
 
-  const details = { deadButUsed: [], notChecked: [], unknownFunctions: [], missingLinks: [], missingFileLevelLinks: [], wrongLinks: [] };
+  const details = { deadButUsed: [], notChecked: [], unknownFunctions: [], missingLinks: [], missingFileLevelLinks: [], wrongLinks: [], linksNotChecked: [] };
   const result = { highDeadCode: { checked: 0, reallyUsed: 0, notChecked: 0 }, functions: { real: 0, known: 0 },
-    functionLinks: { real: 0, found: 0 }, fileLevelLinks: { real: 0, found: 0 }, reportedLinks: { checked: 0, wrong: 0 } };
+    functionLinks: { real: 0, found: 0 }, fileLevelLinks: { real: 0, found: 0 }, reportedLinks: { checked: 0, wrong: 0, notChecked: 0 } };
 
   for (const symbol of dead) {
     if (symbol.confidence !== 'high' || !CODE.test(symbol.file)) continue;
@@ -176,10 +242,17 @@ function measure(project, scope) {
     if (!file.startsWith(scope) || /\.test\./.test(file)) continue;
     for (const target of functionsIn(program.getSourceFile(path))) {
       const lines = [target.declaration, target.name].map(item => lineOf(target.source, item.getStart(target.source)));
-      const plain = target.name.text.replace(/^#/, '');
+      // `module.exports = function () {}` has no name of its own. Depwire calls it "default".
+      const isUnnamed = target.name.text === 'exports' && ts.isPropertyAccessExpression(target.name.parent) && ts.isIdentifier(target.name.parent.expression) && target.name.parent.expression.text === 'module';
+      const plain = isUnnamed ? 'default' : target.name.text.replace(/^#/, '');
       const matches = (byFile.get(file) ?? []).filter(node => !checked.has(node.id) && node.name.replace(/^#/, '') === plain && node.startLine >= lines[0] && node.startLine <= lines[1]
         || ts.isVariableDeclaration(target.declaration) && !checked.has(node.id) && node.name === plain && node.startLine === lineOf(target.source, target.declaration.parent.parent.getStart(target.source)));
-      const node = matches[0];
+      const declaration = target.declaration;
+      const first = ts.isAccessor(declaration) && (declaration.parent.members ?? declaration.parent.properties)
+        .find(item => item !== declaration && ts.isAccessor(item) && item.pos < declaration.pos && item.name.getText() === declaration.name.getText());
+      const half = first && !matches.length ? targets.find(item => item.target.declaration === first)?.node : undefined;
+      if (half) otherHalf.set(half.id, [lines[0], lineOf(target.source, declaration.end)]);
+      const node = matches[0] ?? half;
       if (node) checked.add(node.id);
       targets.push({ target, node, id: node?.id ?? `${file}:${lines[1]} ${target.name.text}` });
     }
@@ -199,21 +272,35 @@ function measure(project, scope) {
     }
     const uses = usesOf(target);
     const reported = new Set(node ? (incoming.get(node.id) ?? []).filter(source => source !== node.id) : []);
-    const real = new Set(uses.filter(use => !use.isImport && !use.inside && use.from !== id).map(use => use.from));
-    for (const source of real) {
+    const real = new Map();
+    for (const use of uses) {
+      if (!use.isImport && !use.inside && use.from !== id) real.set(use.from, [...(real.get(use.from) ?? []), use]);
+    }
+    // A link from something smaller around the use, such as a variable's initial value, is more exact and also right.
+    const isFound = (source, places) => reported.has(source)
+      // `X.y = function` starts on the line that uses X, but X is used outside the function.
+      || (nodes.has(source) && places.every(use => use.line === nodes.get(source).startLine) && [...reported].some(item => nodes.get(item).filePath === nodes.get(source).filePath && item.endsWith('::__file__')))
+      || [...reported].some(item => {
+      const from = nodes.get(item);
+      return !item.endsWith('::__file__') && places.some(use => use.file === from.filePath && covers(from, use.line)
+        && (source.endsWith('::__file__') || (from.startLine >= nodes.get(source).startLine && from.endLine <= nodes.get(source).endLine)));
+    });
+    for (const [source, places] of real) {
       const isFile = source.endsWith('::__file__');
       const group = isFile ? result.fileLevelLinks : result.functionLinks;
       group.real++;
-      if (reported.has(source)) group.found++;
+      if (isFound(source, places)) group.found++;
       else (isFile ? details.missingFileLevelLinks : details.missingLinks).push(`${source} -> ${id}`);
     }
     for (const source of reported) {
       result.reportedLinks.checked++;
       const from = nodes.get(source);
       const isFile = source.endsWith('::__file__');
-      if (!uses.some(use => use.file === from.filePath && (isFile || (use.line >= from.startLine && use.line <= from.endLine)))) {
-        result.reportedLinks.wrong++;
-        details.wrongLinks.push(`${source} -> ${id}`);
+      if (!uses.some(use => use.file === from.filePath && (isFile || covers(from, use.line)))) {
+        if (leadsTo(target, from, isFile)) continue;
+        const unclear = isUntyped(target.name.text, from, isFile);
+        result.reportedLinks[unclear ? 'notChecked' : 'wrong']++;
+        details[unclear ? 'linksNotChecked' : 'wrongLinks'].push(`${source} -> ${id}`);
       }
     }
   }
@@ -229,7 +316,7 @@ function report(name, { result, details }) {
   real functions known:                ${functions.known} of ${functions.real} (${percent(functions.known, functions.real)})
   real links between functions found:   ${links.found} of ${links.real} (${percent(links.found, links.real)})
   real links from file level found:     ${fileLinks.found} of ${fileLinks.real} (${percent(fileLinks.found, fileLinks.real)})
-  reported links that are wrong:        ${reported.wrong} of ${reported.checked}`);
+  reported links that are wrong:        ${reported.wrong} of ${reported.checked} (${reported.notChecked} the compiler cannot follow)`);
   const folder = valueOf('--details');
   if (!folder) return;
   mkdirSync(folder, { recursive: true });

@@ -1,0 +1,87 @@
+/**
+ * What one JavaScript or TypeScript file says about its names, in a form that can be cached
+ * and then followed across files. Nothing here is a link yet: usage-resolver.ts follows each
+ * expression to a declaration, and makes a link only when it arrives at one.
+ */
+
+/** A value, described by how the code gets it. */
+export type Expr =
+  | ['local', number]                  // a name declared in this file (index in `bindings`)
+  | ['import', string, string]         // a name exported by another file
+  | ['module', string]                 // everything another file exports
+  | ['global', string]                 // a name this file does not declare
+  | ['member', Expr, string]
+  | ['call', Expr]
+  | ['new', Expr]
+  | ['await', Expr]
+  | ['element', Expr]                  // one item of a list
+  | ['array', Expr[]]
+  | ['this', number]                   // an instance of a declaration (index in `declarations`)
+  | ['super', number]
+  | ['declaration', number]
+  | ['typed', Type]
+  | ['parameter', Type, number]        // a parameter of a function that is expected to have this type
+  | ['any', Expr[]]                    // one of several values
+  | ['basic']                          // text, number, and so on: has no project members
+  | ['external']                       // from a package
+  | ['unknown'];
+
+export type Type =
+  | ['name', Expr, Type[]]
+  | ['shape', number]                  // `{ a: X }`, a declaration
+  | ['array', Type]
+  | ['union', Type[]]
+  | ['function', Type | null, Type[]]
+  | ['valueOf', Expr]                  // `typeof x`
+  | ['field', Type, string]
+  | ['argument', Expr, number]         // what a function expects as its nth argument
+  | ['basic']
+  | ['unknown'];
+
+export interface Member {
+  symbol?: string;
+  type?: Type;
+  value?: Expr;
+  getter?: boolean;
+}
+
+export interface Declaration {
+  kind: 'class' | 'interface' | 'object' | 'function' | 'alias' | 'enum' | 'module';
+  symbol?: string;
+  members: Record<string, Member>;
+  statics?: Record<string, Member>;
+  bases?: Expr[];
+  /** Types this value is declared to have: `implements X`, or the type an object is written for. */
+  contracts?: Type[];
+  alias?: Type;
+  returns?: Type;
+  results?: Expr[];
+  parameters?: Type[];
+  async?: boolean;
+  generator?: boolean;
+}
+
+export interface Binding {
+  symbol?: string;
+  value?: Expr;
+  type?: Type;
+  /** The declaration this name stands for in a type position. */
+  typeOf?: Expr | number;
+}
+
+export type UseKind = 'calls' | 'references' | 'references-type' | 'imports';
+
+/** [source symbol, line, kind, what is used] */
+export type Use = [string, number, UseKind, Expr];
+
+export interface FileUsage {
+  bindings: Binding[];
+  declarations: Declaration[];
+  exports: Record<string, Expr>;
+  /** `module.exports = x` and `export = x`. */
+  exported?: Expr;
+  wildcards: string[];
+  uses: Use[];
+  /** No import or export: its top-level names are shared with other scripts on the page. */
+  script?: boolean;
+}

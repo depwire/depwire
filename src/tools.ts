@@ -3,6 +3,7 @@ import { dirname } from 'path';
 import {
   SimulationEngine,
   findSymbols,
+  possibleUsesOf,
   getAffectedFiles,
   getArchitectureSummary,
   getDependencies,
@@ -109,6 +110,7 @@ function handleGetSymbolInfo(name: string, graph: DepwireGraph) {
       exported: match.exported,
       scope: match.scope,
       dependents: match.dependentCount,
+      ...possibleUsesOf(graph, match.id),
     })),
     count: matches.length,
   };
@@ -189,7 +191,7 @@ function handleGetDependents(symbol: string, graph: DepwireGraph) {
   const totalCount = Object.values(grouped)
     .reduce((sum, dependents) => sum + dependents.length, 0);
 
-  return { symbol: target.id, dependents: grouped, totalCount };
+  return { symbol: target.id, dependents: grouped, totalCount, ...possibleUsesOf(graph, target.id) };
 }
 
 function handleImpactAnalysis(
@@ -266,6 +268,7 @@ function handleImpactAnalysis(
       directDependents: directWithKinds,
       transitiveDependents: transitiveFormatted,
       affectedFiles: impact.affectedFiles,
+      ...possibleUsesOf(graph, target.id),
       summary,
     },
   };

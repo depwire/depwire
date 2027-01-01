@@ -62,7 +62,8 @@ it('all source-language consumers plus manifest and pattern consumers match pre-
     const outputs = [];
     for (const [language, file, source] of cases) {
       const dir = join(root, language); mkdirSync(dir); writeFileSync(join(dir, file), source);
-      const direct = getParserForFile(file, source)!.parseFile(file, source, dir);
+      // `usage` is the raw material for links between files. parseProject uses it up.
+      const { usage: _usage, ...direct } = getParserForFile(file, source)!.parseFile(file, source, dir);
       const parsed = await parseProject(dir, { useCache: false });
       const graph = buildGraph(parsed, dir);
       const health = calculateHealthScore(graph, dir, { persistHistory: false });

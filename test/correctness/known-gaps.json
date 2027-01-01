@@ -36,9 +36,9 @@
     "repeatedSymbols": []
   },
   "javascript": {
-    "missingLinks": ["go -> run", "main -> bound", "main -> go", "main -> imported", "main -> original", "main -> passed", "main -> stored"],
+    "missingLinks": [],
     "wrongLinks": [],
-    "wrongHighDeadCode": ["bound", "go", "passed", "run", "stored"],
+    "wrongHighDeadCode": [],
     "repeatedSymbols": []
   },
   "kotlin": {
@@ -90,9 +90,9 @@
     "repeatedSymbols": []
   },
   "typescript": {
-    "missingLinks": ["go -> run", "main -> bound", "main -> go", "main -> imported", "main -> passed", "main -> stored"],
+    "missingLinks": [],
     "wrongLinks": [],
-    "wrongHighDeadCode": ["bound", "engine", "go", "passed", "run", "stored"],
+    "wrongHighDeadCode": [],
     "repeatedSymbols": []
   }
 }
