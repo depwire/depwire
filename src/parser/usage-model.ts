@@ -11,7 +11,7 @@ export type Expr =
   | ['module', string]                 // everything another file exports
   | ['global', string]                 // a name this file does not declare
   | ['member', Expr, string]
-  | ['call', Expr]
+  | ['call', Expr, Expr?]              // with the function given to `map`, `flatMap` or `then`
   | ['new', Expr]
   | ['await', Expr]
   | ['element', Expr]                  // one item of a list
@@ -57,6 +57,8 @@ export interface Declaration {
   returns?: Type;
   results?: Expr[];
   parameters?: Type[];
+  /** Made for a name that was given members, while what the name stands for is not known. */
+  partial?: boolean;
   async?: boolean;
   generator?: boolean;
 }

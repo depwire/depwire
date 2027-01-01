@@ -9,6 +9,8 @@
   re-exports, CommonJS exports such as `exports = module.exports = create`, and
   types written in comments. Functions set on an object, such as
   `app.use = function`, are now symbols (#52).
+- Uses inside an element with `class="x"`, `for="x"` or `in="x"` in a `.jsx` file, as Vue, Preact and
+  Solid write it, were lost. They are read now.
 - An overloaded function is one symbol, at its body, and generator functions are
   symbols.
 

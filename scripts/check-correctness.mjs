@@ -181,13 +181,21 @@ function measure(project, scope) {
     const parent = token.parent;
     if (!ts.isPropertyAccessExpression(parent) || parent.name !== token) return false;
     const found = program.getTypeChecker().getSymbolAtLocation(token)?.declarations ?? [];
-    if (!found.length || found.some(item => !(item.body || item.initializer?.body))) return false;
+    if (!found.length || found.some(item => !(item.body || item.initializer?.body || (ts.isPropertyDeclaration(item) && ts.isClassLike(item.parent))))) return false;
     if (found.some(item => item === declaration || item === declaration.initializer || (item.pos >= declaration.pos && item.end <= declaration.end && item.getSourceFile() === declaration.getSourceFile()))) return false;
+    // `this.use = (path) => ...` in a constructor is what the field `use` of that class holds.
+    const set = [declaration, declaration.parent].find(item => item && ts.isBinaryExpression(item) && ts.isPropertyAccessExpression(item.left));
+    const field = set && program.getTypeChecker().getSymbolAtLocation(set.left.name);
+    if (field?.declarations?.some(item => found.includes(item))) return false;
     // A method that this one overrides is still a use of this one.
     const checker = program.getTypeChecker();
     const bases = type => (type.isClassOrInterface() ? checker.getBaseTypes(type) : []).flatMap(base => [base, ...bases(base)]);
     const container = ts.isClassLike(declaration.parent) ? checker.getTypeAtLocation(declaration.parent) : undefined;
-    return !(container && bases(container).some(base => found.some(item => base.symbol?.declarations?.includes(item.parent))));
+    if (!container || !bases(container).some(base => found.some(item => base.symbol?.declarations?.includes(item.parent)))) return true;
+    // But `this.run()` in one subclass is no use of the `run` that another subclass overrides it with.
+    const receiver = checker.getTypeAtLocation(parent.expression);
+    const known = checker.getBaseConstraintOfType(receiver) ?? receiver;
+    return known.isClass() && ![container, ...bases(container)].some(type => type.symbol === known.symbol);
   }
 
   /**

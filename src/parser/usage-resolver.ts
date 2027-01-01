@@ -27,6 +27,31 @@ const EACH = new Set(['map', 'forEach', 'filter', 'find', 'findIndex', 'findLast
 const SAME_LIST = new Set(['filter', 'slice', 'concat', 'reverse', 'sort', 'toSorted', 'toReversed', 'splice', 'values', 'flat', 'with']);
 const ONE_ITEM = new Set(['find', 'findLast', 'pop', 'shift', 'at']);
 
+/** What the values that JavaScript itself provides have of their own. Written out, so that the Node version changes no answer. */
+const BUILT_IN = {
+  list: names(`
+    BYTES_PER_ELEMENT add at buffer byteLength byteOffset clear concat copyWithin delete difference drop entries every fill
+    filter find findIndex findLast findLastIndex flat flatMap forEach groups has includes index indexOf indices input
+    intersection isDisjointFrom isSubsetOf isSupersetOf join keys lastIndexOf length map next pop push raw reduce reduceRight
+    return reverse set shift size slice some sort splice subarray symmetricDifference take throw toArray toReversed toSorted
+    toSpliced union unshift values with`),
+  map: names(`
+    clear delete entries forEach get getOrInsert getOrInsertComputed has keys set size values`),
+  promise: names(`
+    catch finally then`),
+  signature: names(`
+    apply arguments bind call caller length name prototype`),
+  basic: names(`
+    anchor at big blink bold charAt charCodeAt codePointAt compile concat description dotAll endsWith exec fixed flags
+    fontcolor fontsize global hasIndices ignoreCase includes indexOf isWellFormed italics lastIndexOf length link localeCompare
+    match matchAll multiline normalize padEnd padStart repeat replace replaceAll search slice small source split startsWith
+    sticky strike sub substr substring sup test toExponential toFixed toLocaleLowerCase toLocaleUpperCase toLowerCase
+    toPrecision toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart unicode unicodeSets`),
+};
+function names(text: string): Set<string> {
+  return new Set([...text.trim().split(/\s+/), 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'toString', 'valueOf']);
+}
+
 const GLOBAL_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError', 'Object']);
 
 /**
@@ -37,9 +62,6 @@ const GLOBAL_CLASSES = new Set(['Error', 'TypeError', 'RangeError', 'SyntaxError
 export function resolveUsage(files: ParsedFile[]): { added: number; possible: number } {
   return new Resolver(files).run();
 }
-
-/** What every function has of its own. */
-const FUNCTION_MEMBERS = new Set(['call', 'apply', 'bind', 'name', 'length', 'prototype', 'toString']);
 
 class Resolver {
   private readonly usage = new Map<string, FileUsage>();
@@ -235,11 +257,16 @@ class Resolver {
         for (const id of this.exportTargets(object.file, expr[2])) result.add(id);
         continue;
       }
-      if (object.kind !== 'instance' && object.kind !== 'static') continue;
+      if (object.kind !== 'instance' && object.kind !== 'static') {
+        if (!BUILT_IN[object.kind].has(expr[2])) unsure = true;
+        continue;
+      }
       const isStatic = object.kind === 'static';
       const members = this.members(object.of, expr[2], isStatic);
       // Code elsewhere may add a member that is not written on the object itself.
-      if (!members.length && !(object.of.declaration.kind === 'function' && FUNCTION_MEMBERS.has(expr[2]))) unsure = true;
+      if (!members.length && !(object.of.declaration.kind === 'function' && BUILT_IN.signature.has(expr[2]))) unsure = true;
+      // `item.ready = true` on an unknown item says nothing about what declares `ready`.
+      if (object.of.declaration.partial && members.every(({ member }) => !member.symbol)) unsure = true;
       for (const { place, member } of members) {
         const { symbol } = member;
         if (symbol) result.add(symbol);
@@ -459,7 +486,7 @@ class Resolver {
         return [{ kind: 'module', file: expr[1] }, ...(exported ? this.value(expr[1], exported) : [])];
       }
       case 'member': return this.memberValue(this.value(file, expr[1]), expr[2]);
-      case 'call': return this.callValue(file, expr[1]);
+      case 'call': return this.callValue(file, expr, expr[1], expr[2]);
       case 'new': return this.value(file, expr[1]).flatMap(value => value.kind === 'static' && value.of.declaration.kind !== 'object'
         ? [{ kind: 'instance' as const, of: value.of }] : []);
       case 'await': return this.value(file, expr[1]).flatMap(value => value.kind === 'promise' ? value.items() : [value]);
@@ -539,7 +566,11 @@ class Resolver {
     return declaration.generator ? [] : values();
   }
 
-  private callValue(file: string, callee: Expr): Value[] {
+  private callbackResults(file: string, callback: Expr): Value[] {
+    return this.value(file, callback).flatMap(value => value.kind === 'static' && value.of.declaration.kind === 'function' ? this.results(value.of) : []);
+  }
+
+  private callValue(file: string, call: Expr, callee: Expr, callback?: Expr): Value[] {
     if (callee[0] === 'member') {
       const method = callee[2];
       const objects = this.value(file, callee[1]);
@@ -547,11 +578,19 @@ class Resolver {
         if (object.kind === 'list') {
           if (SAME_LIST.has(method)) return [object];
           if (ONE_ITEM.has(method)) return object.items();
+          if (callback && (method === 'map' || method === 'flatMap')) {
+            return [this.later(call, 'list', () => this.callbackResults(file, callback)
+              .flatMap(value => method === 'flatMap' && value.kind === 'list' ? value.items() : [value]))];
+          }
         } else if (object.kind === 'map') {
           if (method === 'get') return object.items();
           if (method === 'values') return [this.later(object, 'list', object.items)];
         } else if (object.kind === 'promise') {
           if (method === 'catch' || method === 'finally') return [object];
+          if (callback && method === 'then') {
+            return [this.later(call, 'promise', () => this.guarded(this.settled, call, () => this.callbackResults(file, callback)
+              .flatMap(value => value.kind === 'promise' ? value.items() : [value])))];
+          }
         } else if (object.kind === 'basic') return [object];
         return [];
       });

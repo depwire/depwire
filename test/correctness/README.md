@@ -7,6 +7,7 @@ Each check compares Depwire's answers with the truth, and records what is still 
 | `languages.test.ts` | Links written down by hand for the small programs in `samples/` | `known-gaps.json` |
 | `safe-deletion.test.ts` | Files that another file still loads | `KNOWN_GAPS` in the test |
 | `node scripts/check-correctness.mjs` | The TypeScript compiler, on two public repositories at fixed commits | `repositories.json` |
+| `judge.test.ts` | Small projects in which the real links are known, to check that script itself | the test |
 
 `npm test` runs the first two. CI runs the third as "Correct answers"; run `npm run build` before running it yourself. Record a new result with `--update`, and say in the pull request why it moved. The record lists every wrong answer, so one link lost and another gained still fails.
 
