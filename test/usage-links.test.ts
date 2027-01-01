@@ -215,6 +215,12 @@ describe('names and files that were lost', () => {
     expect(graph.getNodeAttributes('main.jsx::After.run').startLine).toBe(6);
   });
 
+  it('reads other reserved words on an element', async () => {
+    const { links } = await read({ 'main.jsx': 'function change() { return 1; }\nfunction used() { return 1; }\nexport function App() {\n  return <div><label for="x" onClick={change}>{used()}</label><feGaussianBlur in="SourceGraphic" /><track default /></div>;\n}' });
+    expect(links).toContain('main.jsx::App -> main.jsx::change');
+    expect(links).toContain('main.jsx::App -> main.jsx::used');
+  });
+
   it('reads very long unions and sums', async () => {
     const texts = Array.from({ length: 2000 }, (_, i) => `'a${i}'`);
     const { links } = await read({

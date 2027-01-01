@@ -36,10 +36,11 @@ export function parseJavaScriptFile(
   // Use explicit buffer size for large files (tree-sitter default is too small)
   const parse = (text: string) => parser.parse(text, null, { bufferSize: 1024 * 1024 })!;
   let tree = parse(sourceCode);
-  // Vue, Preact and Solid write `<div class="x">`, and the grammar stops at a reserved word there.
-  // A name of the same length keeps every position.
-  if (tree.rootNode.hasError && /<[^<>]*\sclass(?=[\s=/>])/.test(sourceCode)) {
-    const readable = parse(sourceCode.replace(/(\s)class(?=\s*=\s*["'{])/g, '$1klass'));
+  // Vue, Preact and Solid write `<label class="x" for="y">`, and SVG has `in="z"`. The grammar stops
+  // at a reserved word there. A name of the same length keeps every position.
+  if (tree.rootNode.hasError) {
+    const renamed = sourceCode.replace(/(?<=\s)(?:(?:class|for|in|default)(?=\s*=\s*["'{])|default(?=\s*\/?>))/g, name => `x${name.slice(1)}`);
+    const readable = renamed === sourceCode ? tree : parse(renamed);
     if (!readable.rootNode.hasError) tree = readable;
   }
   
