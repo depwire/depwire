@@ -63,6 +63,18 @@ describe('cyclic dependency groups contract',()=>{
     const b=analyzeCyclicGroups(g,{edgeView:'value-dependencies-v1'});expect(b.status==='analyzed'&&b.groupCount).toBe(0);
     g.setEdgeAttribute(g.edge('1','2'),'typeOnlyFallback',true);expect(measured(g).groupCount).toBe(0);
   });
+  it('leaves out a member of a file that the caller never names, and reads decorators from the decorated code',()=>{
+    // service.ts calls a method of the stand-in in its test, and the test imports the service.
+    const build=(extra:[number,number,Record<string,unknown>][],path='service.ts')=>{const g=new DirectedGraph();
+      g.addNode('0',{filePath:path,name:'run',kind:'function'});g.addNode('1',{filePath:'test.py',name:'read',kind:'method'});g.addNode('2',{filePath:'test.py',name:'Store',kind:'class'});
+      g.addEdge('2','0',{kind:'imports',line:1});for(const [a,b,e] of extra)g.addEdge(String(a),String(b),{line:2,...e});return g;};
+    const call:[number,number,Record<string,unknown>]=[0,1,{kind:'calls'}];
+    expect(measured(build([call])).cyclicFileCount).toBe(0);
+    expect(analyzeCyclicGroups(build([call]),{edgeView:'all-dependencies-v1'})).toMatchObject({cyclicFileCount:2});
+    expect(measured(build([call,[0,2,{kind:'references-type'}]])).cyclicFileCount).toBe(2);
+    expect(measured(build([call,[0,2,{kind:'references-type'}]],'service.py')).cyclicFileCount).toBe(0);
+    expect(measured(build([[0,2,{kind:'decorates'}]])).cyclicFileCount).toBe(0);
+  });
   it('canonicalizes membership and shortest witness under reversed node and edge insertion',()=>{
     const g=graph(5,[[0,2],[2,0],[0,1],[1,0],[1,2],[2,1]]);const reversed=new DirectedGraph();
     for(const id of g.nodes().reverse())reversed.addNode(id,g.getNodeAttributes(id));
@@ -90,16 +102,15 @@ describe('cyclic dependency groups contract',()=>{
       expect(JSON.stringify(h)).not.toContain('"cycles":');
     }finally{rmSync(dir,{recursive:true,force:true});}
   });
-  it('verify-change exposes unavailable topology instead of certifying an export-only comparison',async()=>{
+  it('verify-change compares the cycles of the code after an edit',async()=>{
     const dir=mkdtempSync(join(tmpdir(),'verify-cyclic-'));
     try {
       writeFileSync(join(dir,'file-000.ts'),'export function f0() {}');
       const g=graph(2,[]);g.setNodeAttribute('0','exported',true);
       const result=await verifyChange({file_path:'file-000.ts',new_content:'export function f0() { return 1; }'},{graph:g,projectRoot:dir});
       expect(result.broken_imports).toEqual([]);
-      expect(result.cyclicGroupChanges.status).toBe('not_comparable');
-      expect(result.safe).toBe(false);expect(result.risk_level).toBe('medium');
-      expect(result.warnings.join(' ')).toContain('fully resolved after-graph');
+      expect(result.cyclicGroupChanges.status).toBe('compared');
+      expect(result.safe).toBe(true);expect(result.risk_level).toBe('low');
       expect(result).not.toHaveProperty('new_circular_dependencies');
     } finally {rmSync(dir,{recursive:true,force:true});}
   });

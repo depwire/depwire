@@ -95,3 +95,14 @@ describe.skipIf(parseInt(process.version.slice(1), 10) < 22)('a parse that uses 
     expect(log.mock.calls.flat().join('\n')).toMatch(/Cache: [1-9]\d* hits, 1 files re-parsed/);
   });
 });
+
+it('a second read with the memory of the first gives the same answer, also for a name that is built from itself', async () => {
+  const root = makeProject();
+  write(root, 'src/again.py', "def g(rel, s):\n    a = rel in {'x'} or (rel.startswith('y') and s in {'z'})\n    a = a or rel in {'w'}\n    return a\n");
+  const memory = new Map();
+  const first = await parseProject(root, { useCache: false, memory });
+  expect(first.errorFiles).toEqual([]);
+  expect([...memory.keys()].sort()).toEqual(first.map(file => file.filePath).sort());
+  const second = await parseProject(root, { useCache: false, memory });
+  expect(JSON.stringify(second)).toBe(JSON.stringify(first));
+});

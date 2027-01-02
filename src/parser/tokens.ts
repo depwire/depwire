@@ -276,6 +276,13 @@ class Tokenizer {
 
   // ── Ruby ─────────────────────────────────────────────────
 
+  /** `n = 4; n /size`: after a variable, Ruby reads a sign and not the start of a text. */
+  private isRubyVariable(word: Token): boolean {
+    if (!/^[a-z_]\w*$/.test(word.text)) return false;
+    const start = Math.max(0, this.source.lastIndexOf('def ', word.at), word.at - 5000);
+    return new RegExp(`(?<![\\w.@$:])${word.text}\\s*(?:[-+*/|&]|\\|\\||&&)?=(?![=~>])|\\|[^|\\n]*\\b${word.text}\\b[^|\\n]*\\||^def [^\\n]*[(,\\s*&]${word.text}\\b`).test(this.source.slice(start, word.at));
+  }
+
   private readRuby(before: Token | undefined): Token | undefined {
     const { source } = this;
     const start = { at: this.at, line: this.line };
@@ -288,7 +295,7 @@ class Tokenizer {
       || (before.kind === 'word' ? !RUBY_BEFORE_VALUE.has(before.text) 
         : ')]}'.includes(before.text) && !(source[this.at] === '/' && before.line < this.line && !/\s/.test(source[this.at + 1] ?? ' ') && /^\s*$/.test(source.slice(source.lastIndexOf('\n', this.at - 1) + 1, this.at)))));
     const hasSpace = /\s/.test(source[this.at - 1] ?? ' ') && !/\s/.test(source[this.at + 1] ?? ' ');
-    const canBeText = !isValue || (before!.kind === 'word' && hasSpace);
+    const canBeText = !isValue || (before!.kind === 'word' && hasSpace && !('/%<'.includes(source[this.at]) && before!.line === this.line && this.isRubyVariable(before!)));
     const char = source[this.at];
     // `def /(other)` and `a./(b)`
     if (before?.text === 'def' || (before?.text === '.' && before.kind === 'mark')) return undefined;

@@ -114,4 +114,6 @@ export interface FileUsage {
   uses: Use[];
   /** No import or export: its top-level names are shared with other scripts on the page. */
   script?: boolean;
+  /** Names that nothing in the file declares or imports. */
+  open?: string[];
 }

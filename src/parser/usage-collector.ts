@@ -53,6 +53,7 @@ class Collector {
   private readonly bindings: Binding[] = [];
   private readonly declarations: Declaration[] = [];
   private readonly usage: FileUsage;
+  private readonly openNames = new Set<string>();
   private readonly symbolsAt = new Map<string, SymbolNode[]>();
   private readonly claimed = new Set<string>();
   private readonly symbolIds: Set<string>;
@@ -91,6 +92,7 @@ class Collector {
     for (const child of this.root.namedChildren) if (child) this.visit(child);
     if (!this.isModule) this.usage.script = true;
     this.usage.exports = { ...this.usage.exports };
+    if (this.openNames.size) this.usage.open = [...this.openNames];
     return this.usage;
   }
 
@@ -129,7 +131,9 @@ class Collector {
 
   private named(name: string): Expr {
     const found = this.find(name);
-    return found === undefined ? ['global', name] : ['local', found];
+    if (found !== undefined) return ['local', found];
+    this.openNames.add(name);
+    return ['global', name];
   }
 
   private declare(declaration: Declaration): number {

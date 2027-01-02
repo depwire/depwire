@@ -695,6 +695,6 @@ function getCurrentSymbolId(context: Context): string | null {
 // Export as LanguageParser interface
 export const rubyParser: LanguageParser = {
   name: 'ruby',
-  extensions: ['.rb', '.rake', '.gemspec', 'Gemfile'],
+  extensions: ['.rb', '.rake', '.gemspec', '.ru', 'Gemfile'],
   parseFile: parseRubyFile,
 };

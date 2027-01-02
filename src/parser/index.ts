@@ -72,16 +72,24 @@ function shouldParseFile(fullPath: string): boolean {
   return true;
 }
 
+/** Code nested thousands of levels deep can be too much for JSON. Such a file is then read again. */
+function asText(parsed: ParsedFile): string | null {
+  try { return JSON.stringify(parsed); } catch { return null; }
+}
+
+/** What was read from each file, kept for a second read of almost the same project. */
+export type ParseMemory = Map<string, { hash: string; data: string }>;
+
 export async function parseProject(
   projectRoot: string,
-  options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean }
+  options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean; memory?: ParseMemory }
 ): Promise<ParseProjectResult> {
   return rememberLookups(() => readProject(projectRoot, options));
 }
 
 async function readProject(
   projectRoot: string,
-  options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean }
+  options?: { exclude?: string[]; verbose?: boolean; useCache?: boolean; memory?: ParseMemory }
 ): Promise<ParseProjectResult> {
   projectRoot = resolve(projectRoot);
   options = { ...options, exclude: options?.exclude?.map(pattern => canonicalPath(pattern)) };
@@ -152,6 +160,8 @@ async function readProject(
     }
   }
   // ───────────────────────────────────────────────────────────
+  const memory = options?.memory;
+  if (memory) inputs ||= fingerprintInputs(projectRoot);
 
   for (const file of files) {
     try {
@@ -200,6 +210,12 @@ async function readProject(
       
       // fullPath validated via resolve().startsWith() containment check above
       const content = readFileSync(fullPath);
+      const hash = cacheDb || memory ? hashContent(content, inputs) : '';
+      const known = memory?.get(file);
+      if (known?.hash === hash) {
+        parsedFiles.push(canonicalParsedFile(JSON.parse(known.data) as ParsedFile, projectRoot));
+        continue;
+      }
       // Windows line ends read as Linux ones, so that the same code gives the same graph on both.
       const sourceCode = content.toString('utf-8').replaceAll('\r\n', '\n');
 
@@ -217,7 +233,8 @@ async function readProject(
       if (tokenLanguage) parsed.tokens = collectTokenFacts(sourceCode, parsed.filePath, parsed.symbols, tokenLanguage);
       parsedFiles.push(parsed);
       newlyParsed.push(parsed);
-      if (cacheDb) newHashes.set(parsed.filePath, hashContent(content, inputs));
+      if (cacheDb) newHashes.set(parsed.filePath, hash);
+      if (memory) { const data = asText(parsed); if (data !== null) memory.set(file, { hash, data }); }
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       errorFiles.push({ path: file, reason });
@@ -503,7 +520,7 @@ function reconstructParsedFiles(
 }
 
 /** A field and a method of a class can share a name, and then need two ids. The method keeps the plain one. */
-function separateFields(symbols: SymbolNode[]): void {
+export function separateFields(symbols: SymbolNode[]): void {
   const functions = new Set(symbols.filter(symbol => symbol.kind === 'method' || symbol.kind === 'function').map(symbol => symbol.id));
   for (const symbol of symbols) if (functions.has(symbol.id) && ['property', 'variable', 'constant'].includes(symbol.kind)) symbol.id += ':field';
 }

@@ -66,7 +66,19 @@ function project(graph: DirectedGraph, view: CyclicEdgeView) {
   const adjacency = new Map(sorted(files).map(file => [file, new Set<string>()]));
   const reverse = new Map(sorted(files).map(file => [file, new Set<string>()]));
   const evidence = new Map<string, CyclicEvidence>();
-  graph.forEachEdge((_id, attrs, source, originalTarget) => {
+  // A call can lead to a member of a file that the caller never names: a class that fits an interface,
+  // a callback, a test's stand-in. The caller needs the interface and not that file.
+  const isMember = (id: string) => ['method', 'property'].includes(graph.getNodeAttribute(id, 'kind'));
+  const named = new Set<string>();
+  graph.forEachEdge((_id, { kind }, from, to) => {
+    const [source, target] = kind === 'decorates' ? [to, from] : [from, to];
+    const file = graph.getNodeAttribute(source, 'filePath') as string;
+    // Python code that names a class only for the type checker does not load its file.
+    if (!isMember(target) && !(kind === 'references-type' && file.endsWith('.py'))) named.add(pairKey(file, graph.getNodeAttribute(target, 'filePath')));
+  });
+  graph.forEachEdge((_id, attrs, from, to) => {
+    // A decorator leads to what it decorates, but it is the decorated code that needs the decorator.
+    const [source, originalTarget] = attrs.kind === 'decorates' ? [to, from] : [from, to];
     if (!KINDS.has(attrs.kind)) throw new Error(`Unknown dependency kind: ${String(attrs.kind)}`);
     let target = originalTarget; let kind = attrs.kind; let normalized = false;
     if (kind === 'references-type' && view !== 'all-dependencies-v1') {
@@ -78,7 +90,7 @@ function project(graph: DirectedGraph, view: CyclicEdgeView) {
     }
     const a = graph.getNodeAttribute(source, 'filePath') as string;
     const b = graph.getNodeAttribute(target, 'filePath') as string;
-    if (a === b) return;
+    if (a === b || (view !== 'all-dependencies-v1' && isMember(target) && !named.has(pairKey(a, b)))) return;
     adjacency.get(a)!.add(b); reverse.get(b)!.add(a);
     const item: CyclicEvidence = {sourceFile:a, targetFile:b, sourceSymbol:source, targetSymbol:target, kind,
       line: typeof attrs.line === 'number' ? attrs.line : null, normalizedTypeOnlyImport:normalized};

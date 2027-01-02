@@ -3,6 +3,7 @@ import { withSyntaxErrors, withSyntaxNotApplicable } from './syntax-errors.js';
 import { isWithinRoot, canonicalPath } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser } from './types.js';
+import type { ImportedName, TokenFacts } from './token-model.js';
 import { dirname, join, extname, resolve, basename } from 'path';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 
@@ -651,7 +652,19 @@ function parseCsprojFile(
     }
   }
 
-  return { filePath, symbols, edges };
+  const imports = readProjectUsings(sourceCode);
+  const tokens: TokenFacts | undefined = imports.length ? { language: 'csharp', imports, packages: [], classes: {}, results: {}, extensions: [], open: [], uses: [] } : undefined;
+  return { filePath, symbols, edges, ...tokens && { tokens } };
+}
+
+/** `<Using Include="App.Helpers" />` is a `global using` for every file of the project. */
+function readProjectUsings(source: string): ImportedName[] {
+  const blank = source.replace(/<!--[^]*?-->/g, text => text.replace(/[^\n]/g, ' '));
+  return [...blank.matchAll(/<Using\s[^>]*>/g)].flatMap(match => {
+    const name = /\bInclude\s*=\s*["']([\w.]+)["']/.exec(match[0])?.[1];
+    if (!name || /\bAlias\s*=/.test(match[0])) return [];
+    return [{ global: true, line: blank.slice(0, match.index).split('\n').length, alias: '', path: name.split('.'), all: true }];
+  });
 }
 
 // ─── Helpers ──────────────────────────────────────────────────

@@ -768,7 +768,7 @@ function isRubyExcluded(attrs: any): boolean {
   const filePath = attrs.file || attrs.filePath || '';
   const name = attrs.name || '';
 
-  if (!filePath.endsWith('.rb') && !filePath.endsWith('.rake') && !filePath.endsWith('.gemspec')) return false;
+  if (!filePath.endsWith('.rb') && !filePath.endsWith('.rake') && !filePath.endsWith('.gemspec') && !filePath.endsWith('.ru')) return false;
 
   // Rails controller callbacks
   const railsCallbacks = [

@@ -169,7 +169,7 @@ export const TOKEN_LANGUAGES: TokenLanguage[] = [
     called: NEVER, entries: /^\.(?:onLoad|onAttach|onUnload|First|Last)|^(?:print|format|summary|plot|as|length|names|toString|str|c|rbind|cbind|unique|sort|rev|mean|\[+|\$)(?:<-)?\./,
   },
   {
-    name: 'ruby', extensions: ['.rb', '.rake', '.gemspec'], lineComments: ['#'], blockComments: [['\n=begin', '\n=end']], word: /(?:@@?|\$)?[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*(?:[?!](?![=~]))?/y, member: words('. &. ::'),
+    name: 'ruby', extensions: ['.rb', '.rake', '.gemspec', '.ru'], lineComments: ['#'], blockComments: [['\n=begin', '\n=end']], word: /(?:@@?|\$)?[A-Za-z_\u0080-\uffff][\w\u0080-\uffff]*(?:[?!](?![=~]))?/y, member: words('. &. ::'),
     texts: [quoted('"', { code: '#{', oneLine: false }), quoted("'", { oneLine: false }), quoted('`', { code: '#{' })],
     keywords: words(`BEGIN END alias and begin break case class def defined? do else elsif end ensure false for if in module next nil not or redo rescue retry return self super then true undef unless until when while yield __FILE__ __LINE__ __method__`),
     lets: NONE, plain: NONE, self: words('self'), parent: words('super'), typed: 'none', lines: true, implicitThis: true, calledByName: true, noBraces: true, reach: 'project',

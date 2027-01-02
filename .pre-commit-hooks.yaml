@@ -15,4 +15,4 @@
   language: node
   args: [parse, ., --stats]
   pass_filenames: false
-  files: '(?i:\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|c|h|cs|csx|csproj|java|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|inl|ipp|kt|kts|php|swift|mojo|🔥|rb|rake|gemspec|r|rmd|html|dart))$|(^|/)(pom\.xml|build\.gradle|settings\.gradle|CMakeLists\.txt|conanfile\.txt|vcpkg\.json|mojoproject\.toml|pubspec\.yaml|Gemfile)$'
+  files: '(?i:\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|c|h|cs|csx|csproj|java|cpp|cc|cxx|c\+\+|hpp|hh|hxx|h\+\+|inl|ipp|kt|kts|php|swift|mojo|🔥|rb|rake|gemspec|ru|r|rmd|html|dart))$|(^|/)(pom\.xml|build\.gradle|settings\.gradle|CMakeLists\.txt|conanfile\.txt|vcpkg\.json|mojoproject\.toml|pubspec\.yaml|Gemfile)$'

@@ -41,6 +41,22 @@
   Solid write it, were lost. They are read now.
 - An overloaded function is one symbol, at its body, and generator functions are
   symbols.
+- **`verify_change` judges the code after the change.** Before, every edit and diff
+  was "can't tell" and a deleted file could be called safe while it was still used.
+  Now the change is applied to a temporary copy, which is read and compared with the
+  project. `safe: true` means no broken use, no possible broken use, no new cycle, and
+  every file was read. It does not promise that types fit or tests pass. Every
+  `safe: false` names its reason, and `medium` reasons start with `Can't tell:`.
+- `verify_change` reads diffs with quoted file names, renames, mode changes, empty
+  files and binary files, and diffs that are already in the files.
+- `verify_change` finds the path of a deleted or renamed file in any text file of the
+  project, such as an HTML page, a Vue file, a workflow or a Makefile. This corrects
+  22 kinds of deletion that were called safe and were not.
+- `verify_change` sees names that lose their import or declaration in a changed file,
+  fields and constructors that go while they are used, and, in JavaScript, TypeScript
+  and Python, new names that nothing declares.
+- JSX text with ` & ` and types such as `f<typeof import('./x')>()` no longer count as
+  syntax errors.
 
 ### Added
 - **Possible uses.** When code uses a name on something whose type is not known,
@@ -52,6 +68,9 @@
 ### Changed
 - Most projects show more symbols and links than before,
   and far less dead code, so health results can change.
+- Cycles: a call through an interface, a base class or a callback to a file that the
+  caller never names does not count, and a decorator counts from the decorated code.
+- `verify-change` takes longer for edits, because it reads the project twice.
 - Reading a project without a saved cache takes longer: 1.0 to 1.6 times in most
   projects measured, and up to 2 times in C# and Java.
 - RESOLUTION_VERSION 15 → 16: saved parse caches are rebuilt once.

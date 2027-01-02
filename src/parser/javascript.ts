@@ -1,3 +1,4 @@
+import { bridgeGrammarGaps } from './grammar-gaps.js';
 import { withSyntaxErrors } from './syntax-errors.js';
 import { canonicalPath, isWithinRoot } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -42,6 +43,7 @@ export function parseJavaScriptFile(
     const renamed = sourceCode.replace(/(?<=\s)(?:(?:class|for|in|default)(?=\s*=\s*["'{])|default(?=\s*\/?>))/g, name => `x${name.slice(1)}`);
     const readable = renamed === sourceCode ? tree : parse(renamed);
     if (!readable.rootNode.hasError) tree = readable;
+    tree = bridgeGrammarGaps(sourceCode, tree, parse).tree;
   }
   
   const context: Context = {
