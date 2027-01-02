@@ -2,6 +2,7 @@ import type { DirectedGraph } from 'graphology';
 import type { ParsedFile } from '../parser/types.js';
 import { compareCanonical } from '../graph/order.js';
 import type { FileChange } from './change-set.js';
+import { findOtherForms } from './other-forms.js';
 import { isSkippedEntry } from '../utils/files.js';
 import { NODE_MODULES, exportsOf, isBuiltIn, isGlobalName, namesOf, type FileExports } from './open-names.js';
 
@@ -571,6 +572,7 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
     }
   }
 
+  const hasOtherForm = findOtherForms(root, changes);
   const oldRecords = new Map(before.parsed.map(file => [placeAfter(file.filePath), file]));
   for (const file of after.parsed) {
     const key = (item: { specifier: string; reason: string }) => `${item.reason}\n${item.specifier}`;
@@ -581,8 +583,9 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
       if (item.reason === 'unproven-symbol' && /\.[cm]?jsx?$/.test(file.filePath)) continue;
       // Built files are often left out of a project until it is built.
       const leftOut = item.specifier.split('/').slice(0, -1).some(part => !/^\.{1,2}$/.test(part) && isSkippedEntry(part));
-      if (MISSING.has(item.reason) && !leftOut) addBroken(file.filePath, item.specifier, `${item.specifier} names nothing in the project after the change`);
-      else if (leftOut || UNCLEAR.has(item.reason)) addPossible(`${item.specifier} could not be resolved after the change in`, file.filePath);
+      const isElsewhere = MISSING.has(item.reason) && !leftOut && hasOtherForm(item.specifier, file.filePath);
+      if (MISSING.has(item.reason) && !leftOut && !isElsewhere) addBroken(file.filePath, item.specifier, `${item.specifier} names nothing in the project after the change`);
+      else if (leftOut || isElsewhere || UNCLEAR.has(item.reason)) addPossible(`${item.specifier} could not be resolved after the change in`, file.filePath);
     }
   }
   return {

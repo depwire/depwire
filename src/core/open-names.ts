@@ -68,8 +68,9 @@ export function exportsOf(path: string, text: string, root: string): FileExports
   const usage = parsed?.usage;
   if (!usage || usage.language) return null;
   const names = Object.keys(usage.exports);
+  for (const match of text.matchAll(/^\s*export\s+import\s+(?:type\s+)?([\w$]+)\s*=/gm)) names.push(match[1]);
   const passed = new Map<string, [string, string]>();
-  for (const alias of names) { const value = usage.exports[alias]; if (value[0] === 'import') passed.set(alias, [value[1], value[2]]); }
+  for (const alias of names) { const value = usage.exports[alias]; if (value?.[0] === 'import') passed.set(alias, [value[1], value[2]]); }
   const taken = new Map<string, [string, string]>();
   for (const { value } of usage.bindings) if (value?.[0] === 'import') taken.set(`${value[1]}\n${value[2]}`, [value[1], value[2]]);
   const passedOn = text.match(/^\s*export\s+(?:type\s+)?\*\s*from\b/gm)?.length ?? 0;
