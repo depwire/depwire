@@ -15,6 +15,7 @@ export function neededBy(kind: unknown, from: string, to: string): [string, stri
  *   stand-in, and the caller needs the interface and not that file.
  * - a link to a name that stands for several files at once: a Go package, or a module or namespace that
  *   several files open. It names no single file.
+ * A method of such a module does, when the file names the module too, as in `App.log()`.
  */
 export function createFileNeed(graph: DirectedGraph): (kind: unknown, line: unknown, from: string, to: string) => boolean {
   const fileOf = (id: string) => graph.getNodeAttribute(id, 'filePath') as string;
@@ -34,8 +35,17 @@ export function createFileNeed(graph: DirectedGraph): (kind: unknown, line: unkn
     const files = behind.get(place);
     if (files) files.add(fileOf(target)); else behind.set(place, new Set([fileOf(target)]));
   });
+  // The modules that each file names, to see whose method it calls.
+  const modules = new Set<string>();
+  graph.forEachEdge((_id, attrs, from, to) => {
+    const [source, target] = neededBy(attrs.kind, from, to);
+    if (graph.getNodeAttribute(target, 'kind') === 'module') modules.add(pairKey(fileOf(source), target));
+  });
   const weak = (kind: unknown, line: unknown, source: string, target: string) => {
-    if (MEMBERS.has(graph.getNodeAttribute(target, 'kind'))) return true;
+    if (MEMBERS.has(graph.getNodeAttribute(target, 'kind'))) {
+      const module = `${target.slice(0, target.indexOf('::'))}::${graph.getNodeAttribute(target, 'scope')}`;
+      return !modules.has(pairKey(fileOf(source), module));
+    }
     const place = placeOf(kind, line, source, target);
     return place !== null && (behind.get(place)?.size ?? 0) > 1;
   };

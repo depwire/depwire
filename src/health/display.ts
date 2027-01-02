@@ -31,7 +31,7 @@ export function formatHealthReport(report: HealthReport, trend: string | null, v
   
   if (trend) {
     const trendColor = trend.startsWith('↑') ? green : trend.startsWith('↓') ? red : gray;
-    overallLine += ` ${trendColor(trend)} from last check`;
+    overallLine += ` ${trendColor(trend)}${/^[↑↓→]/.test(trend) ? ' from last check' : ''}`;
   }
   
   output += overallLine + '\n\n';

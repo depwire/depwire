@@ -80,6 +80,25 @@ describe('a file needs another file', () => {
     expect(pairs(graphOf(nodes, [['c.rb::C', 'a.rb::M', 'references', 2]]))).toBe(1);
   });
 
+  it('when it calls a method of a module that several files open', () => {
+    const nodes = {
+      'app.rb::App': 'module', 'app.rb::App.log': 'method', 'log.rb::App': 'module', 'log.rb::App.Logger': 'class',
+      'log.rb::App.Logger.warn': 'method', 'c.rb::C': 'class',
+    };
+    const names: Array<[string, string, string, number]> = [
+      ['c.rb::C', 'app.rb::App', 'references', 2], ['c.rb::C', 'log.rb::App', 'references', 2],
+    ];
+    // `App.log.warn`: the file of `log` is needed. The one of `warn` is only reached.
+    const linked = (links: Array<[string, string, string, number]>) => {
+      const graph = graphOf(nodes, links);
+      graph.setNodeAttribute('app.rb::App.log', 'scope', 'App');
+      graph.setNodeAttribute('log.rb::App.Logger.warn', 'scope', 'App.Logger');
+      return pairs(graph);
+    };
+    expect(linked([...names, ['c.rb::C', 'app.rb::App.log', 'calls', 7], ['c.rb::C', 'log.rb::App.Logger.warn', 'calls', 7]])).toBe(1);
+    expect(linked([['c.rb::C', 'app.rb::App.log', 'calls', 7]])).toBe(0);
+  });
+
   it('in the direction of the decorated code', () => {
     // `decorates` leads from the decorator to what it decorates.
     const graph = graphOf({ 'd.py::cached': 'function', 'a.py::load': 'function' }, [
@@ -98,6 +117,17 @@ describe('a file needs another file', () => {
     ];
     expect(cyclicFiles(graphOf(nodes, shared))).toBe(0);
     expect(cyclicFiles(graphOf(nodes, [...shared, ['a.rb::A', 'b.rb::B', 'references', 4]]))).toBe(2);
+  });
+});
+
+describe('Ruby', () => {
+  it('finds a cycle through the own method of a module that several files open', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dw-rb-'));
+    try {
+      writeFileSync(join(root, 'app.rb'), "require_relative 'store'\nmodule App\n  def self.log(t)\n    puts t\n  end\nend\n");
+      writeFileSync(join(root, 'store.rb'), "module App\n  class Store\n    def save\n      App.log('x')\n    end\n  end\nend\n");
+      expect(cyclicFiles(buildGraph(await parseProject(root, { useCache: false }), root))).toBe(2);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 

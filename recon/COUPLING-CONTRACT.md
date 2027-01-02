@@ -23,7 +23,8 @@ other file, and a type is enough:
 - a link to a method or property. A call can reach a class through an interface or a callback, and the
   caller needs the interface and not that class. This is amendment 4 of the cycle contract.
 - a link to a name that stands for several files at once: a Go package, or a module or namespace that
-  several files open, as in Ruby and Kotlin. It names no single file.
+  several files open, as in Ruby and Kotlin. It names no single file. A method of such a module does:
+  when the file names the module and calls its method, as in `App.log()`, it needs the file with the method.
 
 A decorator counts from the decorated code.
 

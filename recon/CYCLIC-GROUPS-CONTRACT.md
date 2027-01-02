@@ -165,7 +165,8 @@ decorated code is what needs the other file.
 
 **Amendment 5.** Policies A and B also leave out a link to a name that stands for several
 files at once, when the source file names nothing else of the target file: a Go package,
-or a module or namespace that several files open. Coupling uses the same rule
+or a module or namespace that several files open. Naming such a module and calling its
+own method, as in `App.log()`, does count for the file that holds the method. Coupling uses the same rule
 ([COUPLING-CONTRACT.md](COUPLING-CONTRACT.md), C2).
 
 The eight-repository comparison is in the implementation report. In particular,
