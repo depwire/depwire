@@ -242,7 +242,7 @@ Available as MCP tool `security_scan` and via `depwire-cli/sdk`.
 | `safe: false`, `high` | A use is broken, or there is a new cycle |
 | `safe: false`, `error` | The change could not be judged, for example because of a syntax error |
 
-It does not run a build, a type checker or tests, so `safe: true` does not promise that they pass. It also does not check that a class or module has a member that new code uses. When the declaration of a used function changes and its callers do not, the answer is "can't tell". Deleting a JavaScript or TypeScript file is not reported as safe while another file builds an import path at run time, such as `import(name)`. The report also lists affected files, the health score before and after, and security findings.
+It does not run a build, a type checker or tests, so `safe: true` does not promise that they pass. It also does not check that a class or module has a member that new code uses, and it reports new names that nothing declares only in JavaScript, TypeScript and Python. When the declaration of a used function changes and its callers do not, the answer is "can't tell". Deleting a JavaScript or TypeScript file is not reported as safe while another file builds an import path at run time, such as `import(name)`. The report also lists affected files, the health score before and after, and security findings.
 
 ```bash
 depwire verify-change --file src/auth.ts --content-from new-auth.ts

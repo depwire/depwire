@@ -33,10 +33,12 @@ export function namesOf(path: string, text: string, root: string): FileNames | n
   const parsed = getParserForFile(path, source)?.parseFile(path, source, root);
   if (!parsed) return null;
   // `export` and `type { A } from './x'` on two lines is read as an object with the value `A`, which is no use of a name.
-  const splitExports = new Set([...source.matchAll(/\bexport\s*\n\s*(type\s*\{[^}]*\}\s*from)\b/g)].flatMap(match => match[1].match(/[\w$]+/g)!));
+  const unbound = new Set([...source.matchAll(/\bexport\s*\n\s*(type\s*\{[^}]*\}\s*from)\b/g)].flatMap(match => match[1].match(/[\w$]+/g)!));
+  // `infer U` and `using y = open()` declare a name too.
+  for (const match of source.matchAll(/\binfer\s+([\w$]+)|\busing\s+([\w$]+)\s*[=:]/g)) unbound.add(match[1] ?? match[2]).add('using');
   if (parsed.usage) return parsed.usage.language === 'python' && parsed.usage.wildcards.length ? null
     : { // A row of `_` stands for a type that the grammar can't read.
-        open: new Set(parsed.usage.open?.filter(name => !/^(?:_{10,}|export)$/.test(name) && !splitExports.has(name))), imported: new Set(), exact: true,
+        open: new Set(parsed.usage.open?.filter(name => !/^(?:_{10,}|export)$/.test(name) && !unbound.has(name))), imported: new Set(), exact: true,
         types: parsed.edges.filter(edge => edge.typeOnlyImport && !edge.target.endsWith('::__file__')).map(edge => edge.target),
         packages: (parsed.unresolvedImports ?? []).filter(item => item.reason === 'external').map(item => item.specifier) };
   const language = tokenLanguageOf(path);
@@ -44,17 +46,36 @@ export function namesOf(path: string, text: string, root: string): FileNames | n
   separateFields(parsed.symbols);
   const facts = collectTokenFacts(source, path, parsed.symbols, language);
   const open = new Set<string>();
-  for (const [, , chain] of facts.uses) headsOf(chain, name => open.add(name));
+  for (const [, , chain] of facts.uses) headsOf(chain, name => name !== '_' && open.add(name));
   return { open, imported: new Set(facts.imports.map(item => item.alias)), exact: false, types: [], packages: [] };
 }
 
-/** What a JavaScript or TypeScript file exports itself, and the files whose exports it passes on. Null when some are not known. */
-export function exportsOf(path: string, text: string, root: string): { names: string[]; from: string[] } | null {
-  const usage = getParserForFile(path, text)?.parseFile(path, text.replaceAll('\r\n', '\n'), root).usage;
-  if (!usage || usage.exported) return null;
+export interface FileExports {
+  names: Set<string>;
+  /** Whether `names` and `from` are all there is. */
+  isSure: boolean;
+  /** Files whose exports are all passed on. */
+  from: string[];
+  /** `export { name as alias } from path`, by alias. */
+  passed: Map<string, [path: string, name: string]>;
+  /** What its imports name in project files. */
+  taken: Array<[path: string, name: string]>;
+}
+
+/** What a JavaScript or TypeScript file exports, passes on and imports. */
+export function exportsOf(path: string, text: string, root: string): FileExports | null {
+  const parsed = getParserForFile(path, text)?.parseFile(path, text.replaceAll('\r\n', '\n'), root);
+  const usage = parsed?.usage;
+  if (!usage || usage.language) return null;
   const names = Object.keys(usage.exports);
+  const passed = new Map<string, [string, string]>();
+  for (const alias of names) { const value = usage.exports[alias]; if (value[0] === 'import') passed.set(alias, [value[1], value[2]]); }
+  const taken = new Map<string, [string, string]>();
+  for (const { value } of usage.bindings) if (value?.[0] === 'import') taken.set(`${value[1]}\n${value[2]}`, [value[1], value[2]]);
   const passedOn = text.match(/^\s*export\s+(?:type\s+)?\*\s*from\b/gm)?.length ?? 0;
-  return passedOn > usage.wildcards.length || !(names.length + passedOn) ? null : { names, from: usage.wildcards };
+  // Without `export`, as in CommonJS, names can be added in ways that are not seen. A syntax error can hide some too.
+  const isSure = !parsed.syntaxErrors?.length && !usage.exported && /\bexport\b/.test(text) && passedOn <= usage.wildcards.length && names.length + passedOn > 0;
+  return { names: new Set(names), isSure, from: usage.wildcards, passed, taken: [...taken.values()] };
 }
 
 const words = (text: string) => new Set(text.trim().split(/\s+/));

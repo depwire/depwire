@@ -3,7 +3,7 @@ import type { ParsedFile } from '../parser/types.js';
 import { compareCanonical } from '../graph/order.js';
 import type { FileChange } from './change-set.js';
 import { isSkippedEntry } from '../utils/files.js';
-import { NODE_MODULES, exportsOf, isBuiltIn, isGlobalName, namesOf } from './open-names.js';
+import { NODE_MODULES, exportsOf, isBuiltIn, isGlobalName, namesOf, type FileExports } from './open-names.js';
 
 export interface BrokenUse { file: string; missing_symbol: string; reason: string }
 export interface ProjectState {
@@ -167,6 +167,7 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
   const possible = new Map<string, Set<string>>();
   const moved = new Map(changes.filter(change => change.from && change.to).map(change => [change.from!, change.to!]));
   const touched = new Set(changes.filter(change => change.from).map(change => change.from!));
+  const filesBefore = new Set(before.parsed.map(file => file.filePath));
   const filesAfter = new Set(after.parsed.map(file => file.filePath));
   const placeAfter = (file: string) => moved.get(file) ?? (touched.has(file) ? null : file);
   const placeOf = (file: string) => moved.get(file) ?? file;
@@ -413,16 +414,28 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
     while (open.length) for (const next of links.get(open.pop()!) ?? []) if (!found.has(next)) { found.add(next); open.push(next); }
     return found;
   };
-  /** Whether a file exports a name, also through `export *`. Null when Depwire can't tell. */
-  const givesName = (path: string, name: string, seen = new Set<string>()): boolean | null => {
-    if (seen.has(path)) return false;
-    seen.add(path);
-    const text = filesAfter.has(path) ? after.read(path) : null;
-    const given = text === null ? null : exportsOf(path, text, root);
+  const exportsIn = new Map<string, FileExports | null>();
+  const exportsAt = (state: ProjectState, path: string): FileExports | null => {
+    const key = `${state === before ? 'before' : 'after'}\n${path}`;
+    if (!exportsIn.has(key)) {
+      const text = (state === before ? filesBefore : filesAfter).has(path) ? state.read(path) : null;
+      exportsIn.set(key, text === null ? null : exportsOf(path, text, root));
+    }
+    return exportsIn.get(key)!;
+  };
+  /** Whether a file exports a name, also one that it passes on. Null when Depwire can't tell. */
+  const givesName = (state: ProjectState, path: string, name: string, seen = new Set<string>()): boolean | null => {
+    if (seen.has(`${path}\n${name}`)) return false;
+    seen.add(`${path}\n${name}`);
+    const given = exportsAt(state, path);
     if (!given) return null;
-    if (given.names.includes(name)) return true;
-    const passed = given.from.map(next => givesName(next, name, seen));
-    return passed.includes(true) ? true : passed.includes(null) ? null : false;
+    const next = given.passed.get(name);
+    if (next) return givesName(state, next[0], next[1], seen);
+    if (given.names.has(name)) return true;
+    const passed = name === 'default' ? [] : given.from.map(item => givesName(state, item, name, seen));
+    if (passed.includes(true)) return true;
+    // The types of a JavaScript file can stand in a `.d.ts` file beside it.
+    return !given.isSure || passed.includes(null) || (/\.[cm]?jsx?$/.test(path) && state.read(path.replace(/\.([cm]?)jsx?$/, '.d.$1ts')) !== null) ? null : false;
   };
   /** A name that is there without an import. One that Depwire does not know counts as such when other files use it too. */
   const isKnownGlobal = (name: string, path: string): boolean => {
@@ -474,7 +487,7 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
     }
     for (const target of now.types) {
       const path = fileOf(target); const name = target.slice(path.length + 2);
-      if (!old?.types.includes(target) && filesAfter.has(path) && givesName(path, name) === false) addBroken(to, name, `${path} does not export ${name}`);
+      if (!old?.types.includes(target) && filesAfter.has(path) && givesName(after, path, name) === false) addBroken(to, name, `${path} does not export ${name}`);
     }
     for (const specifier of now.packages) if (!old?.packages.includes(specifier) && !isKnownPackage(specifier, to)) addPossible(specifier.startsWith('node:') ? `${specifier} is no module of Node, in` : `${specifier} is in no package.json around`, to);
     // A field of an object or of a type written in place is no symbol: it went when the file only reads it now.
@@ -530,6 +543,33 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
   }
   for (const drop of droppedLinks(after.graph)) if (!droppedBefore.has(`${drop.source}\n${drop.attemptedTarget}`))
     addPossible(`${drop.attemptedTarget.replace('::', ' has no symbol ')}, which is named in`, fileOf(drop.source));
+
+  // Names that a file passes on, as an index file does, or imports. Nothing in the project has to use them.
+  const cameFrom = new Map(changes.filter(change => change.to !== null).map(change => [change.to!, change.from]));
+  const passing = new Set([...cameFrom.keys()].filter(file => SCRIPT.test(file)));
+  const losesExports = changes.some(({ from, to }) => {
+    const old = from !== null && SCRIPT.test(from) ? exportsAt(before, from) : null;
+    const now = old && to !== null ? exportsAt(after, to) : null;
+    return old && (!now || (old.isSure && !now.isSure) || [...old.names].some(name => !now.names.has(name)) || old.from.some(path => !now.from.includes(placeOf(path))));
+  });
+  if (losesExports) for (const { filePath } of after.parsed) {
+    if (SCRIPT.test(filePath) && /\bexport\b[^;'"`]*\bfrom\b/.test(after.read(filePath) ?? '')) passing.add(filePath);
+  }
+  for (const file of passing) {
+    const now = exportsAt(after, file);
+    if (!now) continue;
+    const from = cameFrom.has(file) ? cameFrom.get(file)! : file;
+    const old = from === null ? null : exportsAt(before, from);
+    const named = (list: Iterable<[string, string]>) => [...list].map(([path, name]) => ({ key: `${placeOf(path)}\n${name}`, path, name }));
+    const stood = new Map(old ? named([...old.passed.values(), ...old.taken]).map(item => [item.key, item]) : []);
+    for (const { key, path, name } of named([...now.passed.values(), ...now.taken])) {
+      const given = givesName(after, path, name);
+      const was = stood.get(key);
+      if (given === true || (was && givesName(before, was.path, name) !== true)) continue;
+      if (given === false) addBroken(file, name, `${path} does not export ${name}`);
+      else if (was && filesAfter.has(path)) addPossible(`${path} may no longer export ${name}, which is named in`, file);
+    }
+  }
 
   const oldRecords = new Map(before.parsed.map(file => [placeAfter(file.filePath), file]));
   for (const file of after.parsed) {
