@@ -2,6 +2,9 @@ import { analyzeCyclicGroups } from '../graph/cyclic-groups.js';
 import { DirectedGraph } from 'graphology';
 import { HealthDimension } from './types.js';
 import { dirname } from 'path';
+import { isTestFile } from '../core/exclusions.js';
+import { countGraphSymbols } from '../graph/counts.js';
+import { createFileNeed, neededBy } from '../graph/file-links.js';
 import { analyzeDependencyPaths } from '../graph/dependency-paths.js';
 
 /** Type-only relationships inform impact/dead-code, not runtime architecture. */
@@ -20,91 +23,53 @@ export function scoreToGrade(score: number): string {
   return 'F';
 }
 
+/** 100 with no linked files, and 5 points less for each linked file of the average file. */
+export function scoreCoupling(averageLinkedFiles: number): number {
+  return Math.max(0, Math.round(100 - 5 * averageLinkedFiles));
+}
+
 /**
  * Dimension 1: Coupling (Weight: 25%)
- * Measures how tightly connected modules are
+ * How many other files each file is linked to at run time, on average. Each pair of files counts once,
+ * whatever the number or direction of its links, and test files are left out. Links for types alone and
+ * possible uses don't count. See recon/COUPLING-CONTRACT.md.
  */
 export function calculateCouplingScore(graph: DirectedGraph): HealthDimension {
-  const files = new Set<string>();
-  graph.forEachNode((node, attrs) => {
-    files.add(attrs.filePath);
+  const linked = new Map<string, Set<string>>();
+  graph.forEachNode((_node, attrs) => {
+    if (!isTestFile(attrs.filePath)) linked.set(attrs.filePath, linked.get(attrs.filePath) ?? new Set());
   });
-  
-  if (files.size === 0) {
-    return {
-      name: 'Coupling',
-      score: 100,
-      weight: 0.25,
-      grade: 'A',
-      details: 'No files to analyze',
-      metrics: { avgConnections: 0, maxConnections: 0, crossDirCoupling: 0 }
-    };
-  }
-  
-  // Count cross-file edges
-  const fileConnections = new Map<string, number>();
-  let crossDirEdges = 0;
-  let totalEdges = 0;
-  
-  graph.forEachEdge((edge, attrs, source, target) => {
+  const needs = createFileNeed(graph);
+  graph.forEachEdge((_edge, attrs, from, to) => {
     if (!isRuntimeHealthEdge(attrs.kind)) return;
-    const sourceAttrs = graph.getNodeAttributes(source);
-    const targetAttrs = graph.getNodeAttributes(target);
-    
-    if (sourceAttrs.filePath !== targetAttrs.filePath) {
-      totalEdges++;
-      fileConnections.set(sourceAttrs.filePath, (fileConnections.get(sourceAttrs.filePath) || 0) + 1);
-      fileConnections.set(targetAttrs.filePath, (fileConnections.get(targetAttrs.filePath) || 0) + 1);
-      
-      // Check if cross-directory
-      const sourceDir = dirname(sourceAttrs.filePath).split('/')[0];
-      const targetDir = dirname(targetAttrs.filePath).split('/')[0];
-      if (sourceDir !== targetDir) {
-        crossDirEdges++;
-      }
-    }
+    const [source, target] = neededBy(attrs.kind, from, to);
+    const a = graph.getNodeAttribute(source, 'filePath');
+    const b = graph.getNodeAttribute(target, 'filePath');
+    if (a === b || !linked.has(a) || !linked.has(b) || !needs(attrs.kind, attrs.line, source, target)) return;
+    linked.get(a)!.add(b);
+    linked.get(b)!.add(a);
   });
-  
-  const avgConnections = totalEdges / files.size;
-  const maxConnections = Math.max(...Array.from(fileConnections.values()), 0);
-  const crossDirCoupling = totalEdges > 0 ? (crossDirEdges / totalEdges) : 0;
-  
-  // Base score from average connections
-  let score = 100;
-  if (avgConnections <= 3) {
-    score = 100;
-  } else if (avgConnections <= 6) {
-    score = 80;
-  } else if (avgConnections <= 10) {
-    score = 60;
-  } else if (avgConnections <= 15) {
-    score = 40;
-  } else {
-    score = 20;
+
+  let ends = 0;
+  let maxLinkedFiles = 0;
+  for (const others of linked.values()) {
+    ends += others.size;
+    maxLinkedFiles = Math.max(maxLinkedFiles, others.size);
   }
-  
-  // Penalize god files (max >> average)
-  if (maxConnections > avgConnections * 3) {
-    score -= 10;
-  }
-  
-  // Penalize excessive cross-directory coupling
-  if (crossDirCoupling > 0.7) {
-    score -= 10;
-  }
-  
-  score = Math.max(0, Math.min(100, score));
-  
+  const average = linked.size > 0 ? ends / linked.size : 0;
+  const score = scoreCoupling(average);
   return {
     name: 'Coupling',
     score,
     weight: 0.25,
     grade: scoreToGrade(score),
-    details: `Average ${avgConnections.toFixed(1)} connections per file, max ${maxConnections}, ${(crossDirCoupling * 100).toFixed(0)}% cross-directory`,
+    details: linked.size === 0 ? 'No files to analyze'
+      : `A file is linked to ${average.toFixed(1)} other files on average, at most ${maxLinkedFiles} (test files left out)`,
     metrics: {
-      avgConnections: parseFloat(avgConnections.toFixed(2)),
-      maxConnections,
-      crossDirCoupling: parseFloat((crossDirCoupling * 100).toFixed(1))
+      avgLinkedFiles: parseFloat(average.toFixed(2)),
+      maxLinkedFiles,
+      linkedPairs: ends / 2,
+      files: linked.size
     }
   };
 }
@@ -282,9 +247,8 @@ export function calculateGodFilesScore(graph: DirectedGraph): HealthDimension {
  * calling this function with zero filesystem dependency in their bundle.
  */
 export interface OrphanScoreDependencies {
-  projectRoot: string;
-  /** Full, exclusion-aware dead-symbol detector (src/dead-code/detector.ts). */
-  findDeadSymbols: (graph: DirectedGraph, projectRoot: string) => { symbols: unknown[] };
+  /** The number of symbols that find_dead_code lists as high or medium. */
+  countDeadSymbols: () => number;
   /** Drops fixture/test/framework/entry-point files from orphan-file counting. */
   isFileExcluded?: (relativeFilePath: string) => boolean;
 }
@@ -299,8 +263,9 @@ export interface OrphanScoreDependencies {
  *
  * - No `deps` (used by SimulationEngine / depwire-cli/graph, fs-free):
  *   dead-symbol counting only considers symbols that are (1) exported,
- *   (2) of a relevant top-level kind (function, class, interface,
- *   type_alias, enum, exported variable), (3) zero incoming edges. Class
+ *   (2) of a relevant top-level kind (function, class, enum, exported
+ *   variable; the types are never more than "low" in find_dead_code),
+ *   (3) without incoming edges or possible uses. Class
  *   methods, interface properties, and other member-level details are
  *   deliberately excluded — they are not meaningful "dead code" candidates
  *   at the architecture level, and there is no filesystem access here to
@@ -309,9 +274,8 @@ export interface OrphanScoreDependencies {
  *   file in the graph, including fixtures -- there is no fs access to
  *   detect which directories are fixtures.
  * - With `deps` (used by calculateWorkspaceOrphansScore, has a real repo):
- *   dead-symbol counting delegates to the full detector (broader kind
- *   list including methods/properties, exported-only for variable kinds,
- *   full test/framework/entry-point/config exclusion). Orphan-FILE
+ *   the dead-symbol count is the number that find_dead_code gives as high
+ *   plus medium. Orphan-FILE
  *   counting also drops excluded files via `deps.isFileExcluded`.
  *
  * These two modes are NOT expected to produce the same absolute score on
@@ -346,17 +310,16 @@ export function calculateOrphansScore(
 
   let deadSymbolCount: number;
   if (deps) {
-    deadSymbolCount = deps.findDeadSymbols(graph, deps.projectRoot).symbols.length;
+    deadSymbolCount = deps.countDeadSymbols();
   } else {
     deadSymbolCount = 0;
     const relevantExportedKinds = new Set([
-      'function', 'class', 'interface', 'type', 'type_alias',
-      'enum', 'const', 'constant', 'let', 'var', 'variable'
+      'function', 'class', 'enum', 'const', 'constant', 'let', 'var', 'variable'
     ]);
     graph.forEachNode((node, attrs) => {
       if (!attrs.exported) return;
       if (!relevantExportedKinds.has(attrs.kind)) return;
-      if (graph.inDegree(node) === 0) {
+      if (graph.inDegree(node) === 0 && !attrs.metadata?.possibleUses && !attrs.metadata?.functionValue) {
         deadSymbolCount++;
       }
     });
@@ -382,8 +345,9 @@ export function calculateOrphansScoreFromMetrics(
   }
   const orphanPercent = files.size > 0 ? (orphanCount / files.size) * 100 : 0;
   
-  const deadCodePercent = graph.order > 0
-    ? (deadSymbolCount / graph.order) * 100
+  const symbolCount = countGraphSymbols(graph);
+  const deadCodePercent = symbolCount > 0
+    ? (deadSymbolCount / symbolCount) * 100
     : 0;
   
   // Scoring scale calibrated for exported-only dead code:

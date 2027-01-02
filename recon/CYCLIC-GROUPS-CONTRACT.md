@@ -139,6 +139,7 @@ O(V+E); canonical sorting adds sorting cost, so the entire output procedure is
 not advertised as strictly linear.
 Amendment 4 (1.30.0, approved by Atef on 2 January 2027): see C2. It
 keeps what a cycle means, now that more kinds of links are confirmed.
+Amendment 5 (1.30.0, approved by Atef on 2 January 2027): see C2.
 
 ## C2. One edge projection, explicitly versioned
 
@@ -161,6 +162,11 @@ files is how a cycle is taken apart. In Python a name that stands only under
 `TYPE_CHECKING` does not count as naming the file. Policy C keeps every link. Under every policy a
 `decorates` link counts from the decorated code to the decorator, because the
 decorated code is what needs the other file.
+
+**Amendment 5.** Policies A and B also leave out a link to a name that stands for several
+files at once, when the source file names nothing else of the target file: a Go package,
+or a module or namespace that several files open. Coupling uses the same rule
+([COUPLING-CONTRACT.md](COUPLING-CONTRACT.md), C2).
 
 The eight-repository comparison is in the implementation report. In particular,
 Drizzle changes from B's 207 cyclic files / score 35 to A's 272 / score 20, so

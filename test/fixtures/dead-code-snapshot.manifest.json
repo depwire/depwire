@@ -1,5 +1,5 @@
 {
-  "note": "Frozen graph snapshot for regression testing dead-code/health detector logic in isolation from live-tree drift (see fix/deadcode-relative-path-cwd-collision and fix/deadcode-relevantkinds-and-self-import). The graph is fixed; only the detector/scoring code under test should be able to move these numbers. Caveat 1: getPackageEntryPoints reads projectRoot's package.json from disk at test time (not frozen) -- if code-graph's own package.json 'exports' field changes, entry-point classification could shift independently of this snapshot. That's a narrow, deliberate-change-only risk, not the 'new files added elsewhere' drift this fixture is meant to guard against. Caveat 2: edge `key` strings in dead-code-snapshot.json (e.g. geid_<n>_<i>) embed a run-varying counter and are NOT byte-stable across regenerations from the same commit -- verified by regenerating twice and diffing: node keys and edge (source,target,attributes) tuples ignoring the key field were identical, as was this expected block. Detector/health logic reads edge attributes, not edge keys, so this does not affect test correctness -- do not byte-diff the raw snapshot JSON as a determinism check.",
+  "note": "Frozen graph snapshot for regression testing dead-code/health detector logic in isolation from live-tree drift (see fix/deadcode-relative-path-cwd-collision and fix/deadcode-relevantkinds-and-self-import). The graph is fixed; only the detector/scoring code under test should be able to move these numbers. Caveat 1: getPackageEntryPoints reads projectRoot's package.json from disk at test time (not frozen) -- if code-graph's own package.json 'exports' field changes, entry-point classification could shift independently of this snapshot. That's a narrow, deliberate-change-only risk, not the 'new files added elsewhere' drift this fixture is meant to guard against. Caveat 2: edge `key` strings in dead-code-snapshot.json (e.g. geid_<n>_<i>) embed a run-varying counter and are NOT byte-stable across regenerations from the same commit -- verified by regenerating twice and diffing: node keys and edge (source,target,attributes) tuples ignoring the key field were identical, as was this expected block. Detector/health logic reads edge attributes, not edge keys, so this does not affect test correctness -- do not byte-diff the raw snapshot JSON as a determinism check. Since 1.30.0 (recon/COUPLING-CONTRACT.md) health is 72 instead of 71 and orphans 91 (A) instead of 88 (B): the health score takes the same 82 dead symbols as find_dead_code, where it counted the 86 low ones too, and coupling counts linked files.",
   "sourceCommit": "6d7dab32904bb081ff93fbf6f807a6738278580b",
   "sourceRepo": "code-graph (self-scan)",
   "generatorVersion": "depwire-cli 1.13.0 (package.json version at generation time)",
@@ -32,9 +32,9 @@
       "medium": 25,
       "low": 86
     },
-    "healthOverall": 71,
+    "healthOverall": 72,
     "healthGrade": "C",
-    "orphansScore": 88,
-    "orphansGrade": "B"
+    "orphansScore": 91,
+    "orphansGrade": "A"
   }
 }

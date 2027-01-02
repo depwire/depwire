@@ -2,7 +2,7 @@ import { canonicalPath } from '../graph/paths.js';
 import { DirectedGraph } from 'graphology';
 import { relative, resolve } from 'path';
 import { isExcludedFromOrphanReporting } from '../core/exclusions.js';
-import { findDeadSymbols } from '../dead-code/detector.js';
+import { analyzeDeadCode } from '../dead-code/index.js';
 import { calculateOrphansScore } from './metrics.js';
 import type { HealthDimension } from './types.js';
 
@@ -19,10 +19,11 @@ export function calculateWorkspaceOrphansScore(
   graph: DirectedGraph,
   projectRoot: string,
   includeFixtures = false,
+  /** The graph with its type links, when `graph` leaves them out. A symbol used as a type is used. */
+  fullGraph = graph,
 ): HealthDimension {
   return calculateOrphansScore(graph, {
-    projectRoot,
-    findDeadSymbols: (g, root) => findDeadSymbols(g, root, false, false, includeFixtures),
+    countDeadSymbols: () => analyzeDeadCode(fullGraph, projectRoot, { json: true }).deadSymbols,
     isFileExcluded: includeFixtures
       ? undefined
       : (filePath) => {

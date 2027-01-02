@@ -8,7 +8,8 @@ import { SimulationEngine } from '../src/simulation/engine.js';
 import { simulationActions, simulationFixture } from './verify-change-simulation-fixture.js';
 it('default simulation output is byte-identical to pre-edit 8b654da golden', () => {
   // Captured before engine.ts was edited, when git diff 8b654da --
-  // src/simulation/engine.ts was empty, using the same six fixtures.
+  // src/simulation/engine.ts was empty, using the same six fixtures. Since 1.30.0 only the
+  // health scores and dimensions_v differ from that capture (recon/COUPLING-CONTRACT.md).
   const golden: string[] = JSON.parse(readFileSync(new URL('./fixtures/verify-change-engine-8b654da.json', import.meta.url), 'utf8'));
   const actual = simulationActions.map(action => JSON.stringify(new SimulationEngine(simulationFixture()).simulate(action)));
   expect(actual).toEqual(golden);

@@ -494,6 +494,14 @@ The report scores six dimensions: coupling, cohesion, cyclic dependency groups,
 god files, orphans and dead code, and dependency depth. It includes letter grades,
 recommendations, and trends across comparable runs.
 
+**Coupling** is the average number of other files that a file is linked to. Each
+pair of files counts once, and test files are left out. The score is 100 minus 5
+for each linked file. The dead-code number is the one that `dead-code` gives.
+
+> **Note on the v1.30.0 scoring change:** v1.30.0 finds more links between files
+> and measures coupling and dead code in a new way, so health scores move although
+> the code did not change. Trends don't compare runs across this release.
+
 > **Note on v1.6.1 scoring change:** The dead code scoring methodology was
 > corrected in v1.6.1 to only count exported symbols with zero dependents
 > as candidates for dead code. Previously, local variables and class
