@@ -53,8 +53,13 @@ describe('references-type consumer policy', () => {
   });
 
   it('counts as a use for dead-code scoring', () => {
-    const withoutReference = calculateOrphansScore(typeReferenceGraph(false));
-    const withReference = calculateOrphansScore(typeReferenceGraph(true));
+    // A class, because an interface is never more than "low" in find_dead_code.
+    const scoreOf = (graph: DirectedGraph) => {
+      graph.setNodeAttribute('a.ts::A', 'kind', 'class');
+      return calculateOrphansScore(graph);
+    };
+    const withoutReference = scoreOf(typeReferenceGraph(false));
+    const withReference = scoreOf(typeReferenceGraph(true));
     expect(withoutReference.metrics.deadSymbols).toBe(1);
     expect(withReference.metrics.deadSymbols).toBe(0);
   });

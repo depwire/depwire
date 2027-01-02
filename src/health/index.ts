@@ -71,11 +71,11 @@ export function calculateHealthScore(graph: DirectedGraph, projectRoot: string, 
   }
 
   // Calculate all 6 dimensions
-  const coupling = calculateCouplingScore(healthGraph);
+  const coupling = calculateCouplingScore(graph);
   const cohesion = calculateCohesionScore(healthGraph);
   const circular = calculateCyclicGroupsScore(graph);
   const godFiles = calculateGodFilesScore(healthGraph);
-  const orphans = calculateWorkspaceOrphansScore(healthGraph, projectRoot);
+  const orphans = calculateWorkspaceOrphansScore(healthGraph, projectRoot, false, graph);
   const depth = calculateDepthScore(healthGraph);
   
   const dimensions = [coupling, cohesion, circular, godFiles, orphans, depth];
@@ -130,7 +130,7 @@ export function calculateHealthScore(graph: DirectedGraph, projectRoot: string, 
   const recommendations: string[] = [];
   
   if (coupling.score < 70) {
-    recommendations.push(`High coupling detected: Average ${coupling.metrics.avgConnections} connections per file. Consider breaking down large modules.`);
+    recommendations.push(`High coupling: a file is linked to ${coupling.metrics.avgLinkedFiles} other files on average. Look first at the files that most others need.`);
   }
   
   if (cohesion.score < 70) {

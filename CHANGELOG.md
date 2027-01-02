@@ -57,6 +57,11 @@
   and Python, new names that nothing declares.
 - JSX text with ` & ` and types such as `f<typeof import('./x')>()` no longer count as
   syntax errors.
+- `get_health_score` and `find_dead_code` give the same number of dead symbols. Before,
+  the health score also counted symbols that are used only as types and candidates of
+  low confidence, often ten times as many.
+- A Go package, or a module that several files open in Ruby or Kotlin, no longer makes
+  a cycle with each of its files.
 
 ### Added
 - **Possible uses.** When code uses a name on something whose type is not known,
@@ -66,6 +71,14 @@
   such symbols out and counts them in `possiblyUsed`.
 
 ### Changed
+- **Health scores move in this release although your code did not change.** Depwire finds
+  more links, and coupling has a new definition: the average number of other files that a
+  file is linked to, with 100 points minus 5 for each. Before, it counted every single
+  link, test files included. Java, Kotlin, Go, Ruby, Swift and PHP projects can show
+  cycles that were missed before. Trends don't compare scores across this release
+  (`recon/COUPLING-CONTRACT.md`).
+- The coupling metrics are now `avgLinkedFiles`, `maxLinkedFiles`, `linkedPairs` and
+  `files`. They replace `avgConnections`, `maxConnections` and `crossDirCoupling`.
 - Most projects show more symbols and links than before,
   and far less dead code, so health results can change.
 - Cycles: a call through an interface, a base class or a callback to a file that the

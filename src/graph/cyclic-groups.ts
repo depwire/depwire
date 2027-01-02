@@ -1,10 +1,11 @@
 import type { DirectedGraph } from 'graphology';
 import { compareCanonical } from './order.js';
+import { createFileNeed, neededBy } from './file-links.js';
 
 export { compareCanonical };
 
-export const DIMENSIONS_VERSION = '2026-10-04-python-typechecking-v1' as const;
-export const HEALTH_METHODOLOGY_CHANGE = 'Health methodology changed: Python TYPE_CHECKING imports no longer count as runtime dependencies. Older history may also use the prior cycle methodology. Scores across this boundary are not directly comparable; no improvement or regression delta is shown.';
+export const DIMENSIONS_VERSION = '2027-01-02-coupling-pairs-v1' as const;
+export const HEALTH_METHODOLOGY_CHANGE = 'Health methodology changed: coupling now counts linked files instead of links, dead code is the count of find_dead_code, and more links are found. Scores across this boundary are not directly comparable; no improvement or regression delta is shown.';
 export type CyclicEdgeView = 'legacy-normalized-dependencies-v1' | 'value-dependencies-v1' | 'all-dependencies-v1';
 export interface CyclicEvidence {
   sourceFile: string; targetFile: string; sourceSymbol: string; targetSymbol: string;
@@ -66,19 +67,9 @@ function project(graph: DirectedGraph, view: CyclicEdgeView) {
   const adjacency = new Map(sorted(files).map(file => [file, new Set<string>()]));
   const reverse = new Map(sorted(files).map(file => [file, new Set<string>()]));
   const evidence = new Map<string, CyclicEvidence>();
-  // A call can lead to a member of a file that the caller never names: a class that fits an interface,
-  // a callback, a test's stand-in. The caller needs the interface and not that file.
-  const isMember = (id: string) => ['method', 'property'].includes(graph.getNodeAttribute(id, 'kind'));
-  const named = new Set<string>();
-  graph.forEachEdge((_id, { kind }, from, to) => {
-    const [source, target] = kind === 'decorates' ? [to, from] : [from, to];
-    const file = graph.getNodeAttribute(source, 'filePath') as string;
-    // Python code that names a class only for the type checker does not load its file.
-    if (!isMember(target) && !(kind === 'references-type' && file.endsWith('.py'))) named.add(pairKey(file, graph.getNodeAttribute(target, 'filePath')));
-  });
+  const needs = createFileNeed(graph);
   graph.forEachEdge((_id, attrs, from, to) => {
-    // A decorator leads to what it decorates, but it is the decorated code that needs the decorator.
-    const [source, originalTarget] = attrs.kind === 'decorates' ? [to, from] : [from, to];
+    const [source, originalTarget] = neededBy(attrs.kind, from, to);
     if (!KINDS.has(attrs.kind)) throw new Error(`Unknown dependency kind: ${String(attrs.kind)}`);
     let target = originalTarget; let kind = attrs.kind; let normalized = false;
     if (kind === 'references-type' && view !== 'all-dependencies-v1') {
@@ -90,7 +81,7 @@ function project(graph: DirectedGraph, view: CyclicEdgeView) {
     }
     const a = graph.getNodeAttribute(source, 'filePath') as string;
     const b = graph.getNodeAttribute(target, 'filePath') as string;
-    if (a === b || (view !== 'all-dependencies-v1' && isMember(target) && !named.has(pairKey(a, b)))) return;
+    if (a === b || (view !== 'all-dependencies-v1' && !needs(attrs.kind, attrs.line, source, target))) return;
     adjacency.get(a)!.add(b); reverse.get(b)!.add(a);
     const item: CyclicEvidence = {sourceFile:a, targetFile:b, sourceSymbol:source, targetSymbol:target, kind,
       line: typeof attrs.line === 'number' ? attrs.line : null, normalizedTypeOnlyImport:normalized};
