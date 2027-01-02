@@ -137,7 +137,7 @@ Summaries may paginate groups but must expose total count, returned count and
 truncation. Analysis and scoring never truncate. Tarjan/Kosaraju SCC work is
 O(V+E); canonical sorting adds sorting cost, so the entire output procedure is
 not advertised as strictly linear.
-Amendment 4 (1.30.0, with the links of the 1.30.0 correctness work): see C2. It
+Amendment 4 (1.30.0, approved by Atef on 2 January 2027): see C2. It
 keeps what a cycle means, now that more kinds of links are confirmed.
 
 ## C2. One edge projection, explicitly versioned

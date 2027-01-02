@@ -164,6 +164,10 @@ function possibleLoads(file: string, parsed: ParsedFile[], root: string, replace
     const others = mentions.filter(from => from !== file && !known.has(from));
     return others.length ? [`Can't tell: the path of ${file} is named in ${listFiles(others)}`] : [];
   };
+  if (file.endsWith('.py')) {
+    const loaders = parsed.map(record => canonicalPath(record.filePath, root)).filter(from => from !== file && from.endsWith('.py') && loadsByName(replaced.has(from) ? replaced.get(from)! : readText(root, from), file));
+    return [...(loaders.length ? [`Can't tell: nothing proves that no file loads ${file}: module name built at run time in ${listFiles(loaders)}`] : []), ...named(new Set())];
+  }
   if (!CODE_FILE.test(file)) return named(new Set());
   const withoutExtension = (path: string) => path.replace(CODE_FILE, '');
   const names = new Set([withoutExtension(file), withoutExtension(file).replace(/(?:^|\/)index$/, '')]);
@@ -181,6 +185,20 @@ function possibleLoads(file: string, parsed: ParsedFile[], root: string, replace
     ...(unresolved.size ? [`Can't tell: nothing proves that no file loads ${file}: an import that could name it could not be resolved in ${listFiles(unresolved)}`] : []),
     ...named(unresolved),
   ];
+}
+const readText = (root: string, path: string) => { const full = resolve(root, path); return existsSync(full) ? readFileSync(full, 'utf8') : ''; };
+/** Python's `import_module(name)`, where the name is no plain text. What is written of it has to fit the file. */
+function loadsByName(text: string, file: string): boolean {
+  const module = `.${file.replace(/(?:\/__init__)?\.py$/, '').replaceAll('/', '.')}`;
+  for (const [, prefix, quote, start, next] of text.matchAll(/\b(?:import_module|__import__)\(\s*([fF]?)(?:(['"])([^'"\n]*)\2\s*(.))?/g)) {
+    if (quote === undefined) return true;
+    const fixed = prefix ? start.split('{')[0] : start;
+    if (prefix ? start.includes('{') : next === '+' || next === '%' || next === '.') {
+      const known = fixed.split(/[%{]/)[0].replace(/^\.+/, '');
+      if (!known || module.includes(`.${known}`)) return true;
+    }
+  }
+  return false;
 }
 const nodesInFile = (g: DirectedGraph, path: string, root: string) => g.filterNodes((_id, a) => canonicalPath(a.filePath, root) === path);
 function assertTopology(result: ReturnType<typeof analyzeCyclicGroups>): void {
@@ -369,7 +387,7 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
       census = applied ? current : otherCensus;
       scored = applied ? { before: [otherGraph, otherRoot], after: [currentGraph, root] } : { before: [ctx.graph, root], after: [otherGraph, otherRoot] };
       stage = 'comparison';
-      const compared = compareStates({ ...before, read: reader('before') }, { ...after, read: reader('after') }, changes);
+      const compared = compareStates({ ...before, read: reader('before') }, { ...after, read: reader('after') }, changes, root);
       result.broken_imports.push(...compared.broken);
       unclear.push(...compared.possible.map(text => `Can't tell: ${text}`));
       const filesOf = (state: DirectedGraph) => new Set(state.mapNodes((_id, attrs) => attrs.filePath as string));
@@ -380,14 +398,14 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
       const gonePaths = changes.filter(({ from, to }) => from !== null && from !== to).map(({ from }) => from!);
       const textsAfter = new Map<string, string | null>([...gonePaths.map(path => [path, null] as const), ...changedTexts.map(change => [change.to!, change.after] as const)]);
       stage = 'changed data';
-      const readers = edited.length ? findPathMentions(edited, applied ? root : otherRoot, textsAfter, () => false) : new Map<string, string[]>();
+      const readers = edited.length ? findPathMentions(edited, root, textsAfter, () => false) : new Map<string, string[]>();
       for (const [path, files] of readers) {
         const others = files.filter(file => file !== path);
         if (others.length) unclear.push(`Can't tell: ${path} changed, and is named in ${listFiles(others)}`);
       }
       for (const path of gonePaths) {
         stage = `possible loads (${path})`;
-        unclear.push(...possibleLoads(path, census.parsed, applied ? root : otherRoot, textsAfter));
+        unclear.push(...possibleLoads(path, census.parsed, root, textsAfter));
       }
       for (const { from } of changes) {
         if (from === null) continue;
@@ -446,7 +464,9 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
     result.warnings.push(...new Set(unclear));
     if (unclear.length && result.risk_level === 'low') result.risk_level = 'medium';
     result.safe = result.risk_level === 'low'; result.error_reason = null;
-    if (result.cyclicGroupChanges.status === 'not_comparable') result.warnings.push(result.cyclicGroupChanges.reason);
+    const cycles = result.cyclicGroupChanges;
+    if (cycles.status === 'not_comparable') result.warnings.push('after' in cycles && cycles.after.status === 'no_graph_files'
+      ? 'After the change, no file is left that Depwire can read, so there is nothing to compare' : cycles.reason);
   } catch (error) {
     if (!valid) return verifyChangeError(stage, error);
     result.safe = false; result.risk_level = 'error'; result.error_reason = failureReason(stage, error);

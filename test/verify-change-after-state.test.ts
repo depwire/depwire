@@ -1,9 +1,10 @@
 /** recon/VERIFY-CHANGE-VERDICT-CONTRACT.md, addendum 10: the verdict judges the code after the change. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { copyProject } from '../src/core/after-state.js';
 import { buildGraph } from '../src/graph/index.js';
 import { parseVerifyProject } from '../src/core/verify-change-project.js';
 import { verifyChange, type VerifyChangeInput } from '../src/core/verify-change.js';
@@ -238,4 +239,35 @@ describe('the input', () => {
     expect(readFileSync(join(root, 'lib.ts'), 'utf8')).toBe(lib);
     expect(existsSync(join(root, 'dist/out.js'))).toBe(true);
   });
+});
+
+interface Case { name: string; files: Files; path?: string; text?: string; diff?: string; risk: string; broken: string[]; notCovered?: true }
+const cases: Case[] = JSON.parse(readFileSync(new URL('./fixtures/verify-change-cases.json', import.meta.url), 'utf8'));
+describe('small changes in every language', () => {
+  // `notCovered` marks real breaks that addendum 10 lists as not covered: a test that fails there may be good news.
+  it.each(cases.map(item => [`${item.name}: ${item.risk}${item.notCovered ? ' (not covered)' : ''}`, item] as const))('%s', async (_name, item) => {
+    const result = await verify(project(item.files), item.diff !== undefined ? { unified_diff: item.diff } : { file_path: item.path, new_content: item.text });
+    expect({ risk: result.risk_level, broken: result.broken_imports.map(entry => `${entry.file}:${entry.missing_symbol}`).sort() }, result.warnings.join('\n')).toEqual({ risk: item.risk, broken: item.broken });
+    expect(result.safe).toBe(item.risk === 'low');
+    if (!result.safe) expect(result.broken_imports.length + result.warnings.length + ('newlyCyclicFiles' in result.cyclicGroupChanges ? result.cyclicGroupChanges.newlyCyclicFiles.length : 0), 'a reason').toBeGreaterThan(0);
+  });
+  it('says so when no file is left to compare', async () => {
+    const result = await verify(project({ 'a.ts': 'export const a = 1;\n' }), { file_path: 'a.ts', new_content: '' });
+    expect(result.warnings.join(' ')).toContain('no file is left that Depwire can read');
+  });
+});
+
+it('removes the copy of a run that was stopped halfway, and no other', () => {
+  const gone = execFileSync(process.execPath, ['-p', 'process.pid'], { encoding: 'utf8' }).trim();
+  const make = (owner: string | number, hours: number) => {
+    const folder = mkdtempSync(join(tmpdir(), `depwire-verify-${owner}-`));
+    writeFileSync(join(folder, 'a.ts'), '');
+    const time = new Date(Date.now() - hours * 3600_000);
+    utimesSync(folder, time, time);
+    roots.push(folder);
+    return folder;
+  };
+  const [stopped, fresh, running] = [make(gone, 2), make(gone, 0), make(process.ppid, 2)];
+  copyProject(project({ 'a.ts': '' }), new Map()).remove();
+  expect([stopped, fresh, running].map(folder => existsSync(folder))).toEqual([false, true, true]);
 });

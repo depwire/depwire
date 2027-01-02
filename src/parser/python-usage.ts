@@ -67,6 +67,7 @@ class PythonCollector {
   private readonly bindings: Binding[] = [];
   private readonly declarations: Declaration[] = [];
   private readonly usage: FileUsage;
+  private readonly openNames = new Set<string>();
   private readonly symbolsAt = new Map<string, SymbolNode>();
   private readonly module: Scope = { names: new Map() };
   private scope = this.module;
@@ -83,6 +84,8 @@ class PythonCollector {
   private readonly blocks = new Map<number, SyntaxNode>();
   private isAllOpen = false;
   private lineInText?: number;
+  /** Whether the text read now may be no type at all, as in `row['name']`. */
+  private isGuessedText = false;
   private readonly hasNamedExpression: boolean;
 
   constructor(
@@ -106,6 +109,7 @@ class PythonCollector {
     if (this.isAllOpen || /\b__all__\s*\.\w/.test(this.root.text)) delete this.usage.all;
     this.usage.exports = Object.fromEntries([...this.module.names].map(([name, index]) => [name, ['local', index] as Expr]));
     this.usage.uses = this.usage.uses.filter(([, , , expr]) => this.isWorthFollowing(expr));
+    if (this.openNames.size) this.usage.open = [...this.openNames];
     return this.usage;
   }
 
@@ -137,6 +141,7 @@ class PythonCollector {
   private named(name: string): Expr {
     const found = this.find(name);
     if (found !== undefined) return ['local', found];
+    if (!this.isGuessedText) this.openNames.add(name);
     // `from x import *` may have brought it.
     return this.usage.wildcards.length ? ['import', this.filePath, name] : ['global', name];
   }
@@ -1157,7 +1162,8 @@ class PythonCollector {
     // When a text is read as a value it names nothing, so this is the only time that its names are seen.
     const isQuiet = this.isQuiet;
     this.isQuiet = false;
-    try { return this.visitType(expression); } finally { this.lineInText = undefined; this.isQuiet = isQuiet; }
+    this.isGuessedText = isQuiet;
+    try { return this.visitType(expression); } finally { this.lineInText = undefined; this.isQuiet = isQuiet; this.isGuessedText = false; }
   }
 }
 

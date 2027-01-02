@@ -369,7 +369,7 @@ Returns ranked findings (Critical → Low) with attack scenarios and suggested f
     },
     {
       name: "verify_change",
-      description: "Before applying a code change, get a deterministic safety report. Applies the new content or git diff to a temporary copy, reads the result and reports broken uses, possible broken uses, new cycles and health before and after. safe:true means none of these and every file was read; it does not mean that types fit or tests pass. Reasons for \"can't tell\" are in warnings.",
+      description: "Before applying a code change, get a deterministic safety report. Applies the new content or git diff to a temporary copy, reads the result and reports broken uses, possible broken uses, new cycles and health before and after. safe:true means none of these and every file was read; it does not mean that types fit, that newly used members exist or that tests pass. Reasons for \"can't tell\" are in warnings.",
       inputSchema: {
         type: "object",
         properties: {

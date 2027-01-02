@@ -3,6 +3,7 @@ import type { ParsedFile } from '../parser/types.js';
 import { compareCanonical } from '../graph/order.js';
 import type { FileChange } from './change-set.js';
 import { isSkippedEntry } from '../utils/files.js';
+import { NODE_MODULES, exportsOf, isBuiltIn, isGlobalName, namesOf } from './open-names.js';
 
 export interface BrokenUse { file: string; missing_symbol: string; reason: string }
 export interface ProjectState {
@@ -109,27 +110,66 @@ function addsOnlyOptional(before: string, after: string): boolean {
     !part.trim() || /^\s*(?:readonly\s+)?[\w$]+\s*(?:\?\s*(?:[:(].*)?|(?::[^=]*)?=(?!>).*)$/s.test(part));
 }
 
-/** Names that left a declaration and that this user still reads as a member. */
-function lostMembers(before: string, after: string, user: string, kind: string): string[] {
-  const kept = new Set(after.match(/[A-Za-z_$][\w$]*/g) ?? []);
-  // Of a function, only an object that it gives back has members that a user can see.
-  const callable = kind === 'function' || kind === 'method';
-  if (callable && !/\breturn\s*\(?\s*\{|=>\s*\(\s*\{/.test(before)) return [];
-  const members = new Set([...before.matchAll(/(?:^|[{,;]\s*|\bthis\.)(?:(?:public|readonly|static|protected|override|declare|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*[?!]?\s*(?=[:,}=(;]|$)/gm)].map(match => match[1]));
-  return [...members].filter(name => !kept.has(name) && new RegExp(`(?:\\.|->|::|\\?\\.)${escape(name)}(?![\\w$])|[{,]\\s*${escape(name)}\\s*(?=[,:}=])`).test(user));
+const TYPE_KINDS = new Set(['class', 'struct', 'interface', 'enum', 'trait', 'union', 'record', 'object', 'type', 'type_alias']);
+/** The names of the fields, constants and functions that a type declares itself, not those in its functions. */
+function declaredIn(code: string, file: string): Set<string> {
+  const names = new Set<string>();
+  if (file.endsWith('.py')) {
+    for (const [, name] of code.matchAll(/^(\w+)\s*(?::[^=\n]*)?(?:=(?!=)|$)/gm)) names.add(name);
+    for (const [, name] of code.matchAll(/\bself\.(\w+)\s*(?::[^=\n]+)?=(?!=)/g)) names.add(name);
+    return names;
+  }
+  let own = '';
+  let braces = 0; let parens = 0;
+  for (const char of code.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, '')) {
+    if (char === '}' && --braces === 1) own += ';';
+    else if (char === ')' && braces === 1) parens--;
+    else if (braces < 2 && !parens && char !== '}') own += char === '{' ? ';' : char;
+    if (char === '{') braces++;
+    else if (char === '(' && braces === 1) parens++;
+  }
+  for (const part of own.split(/[;\n,()]/)) {
+    const found = part.replace(/=[\s\S]*$/, '').replace(/(?<!:):(?!:)[\s\S]*$/, '').replace(/\[[^\]]*\]\s*$/, '').match(/[A-Za-z_$][\w$]*/g);
+    if (found) names.add(file.endsWith('.go') ? found[0] : found.at(-1)!);
+  }
+  return names;
 }
+/** Names that a user can read as members of a value that the code declares or gives back. */
+function membersOf(code: string, kind: string, file: string): Set<string> {
+  // Of a function, only an object that it gives back has members that a user can see.
+  if (kind === 'function' || kind === 'method') {
+    const given = [...code.matchAll(/\breturn\s+([A-Za-z_$][\w$]*)\s*(?:[;}]|$)/gm)].map(match => match[1]);
+    if (!/\breturn\s*\(?\s*\{|=>\s*\(\s*\{/.test(code) && !given.some(name => new RegExp(`(?<![\\w$])${escape(name)}\\s*(?::[^=]*)?=\\s*\\{`).test(code))) return new Set();
+  }
+  const names = new Set([...code.matchAll(/(?:^|[{,;]\s*|\bthis\.)(?:(?:public|readonly|static|protected|override|declare|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*[?!]?\s*(?=[:,}=(;]|$)/gm)].map(match => match[1]));
+  if (TYPE_KINDS.has(kind)) for (const name of declaredIn(code, file)) names.add(name);
+  return names;
+}
+/** Names that left a declaration. */
+function lostMembers(before: string, after: string, kind: string, file: string): string[] {
+  const kept = new Set(after.match(/[A-Za-z_$][\w$]*/g) ?? []);
+  const declaredNow = TYPE_KINDS.has(kind) ? declaredIn(after, file) : null;
+  const declaredOnce = declaredNow ? declaredIn(before, file) : null;
+  return [...membersOf(before, kind, file)].filter(name => !kept.has(name) || (!SCRIPT.test(file) && declaredOnce?.has(name) && !declaredNow!.has(name)));
+}
+const readsMember = (code: string, name: string) => new RegExp(`(?:\\.|->|::|\\?\\.)${escape(name)}(?![\\w$])|[{,]\\s*\\.?${escape(name)}\\s*(?=[,:}=])`).test(code);
+/** Whether a call gives values to something with this name, or to the constructor above it. */
+const givesValues = (code: string, name: string) => new RegExp(`(?<![\\w$])(?:${escape(name)}\\s*(?:<[^()]*>\\s*)?|super)\\(\\s*[^)\\s]`).test(code);
+/** Files that can name the same things: C and C++ share headers, and JavaScript and TypeScript files import each other. */
+const family = (file: string) => SCRIPT.test(file) ? 'script' : /\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx)$/.test(file) ? 'c' : /\.kts?$/.test(file) ? 'java' : file.slice(file.lastIndexOf('.') + 1);
 
 /**
  * Compares the uses that stood before a change with the code after it
  * (recon/VERIFY-CHANGE-VERDICT-CONTRACT.md, addendum 10).
  */
-export function compareStates(before: ProjectState, after: ProjectState, changes: FileChange[]): { broken: BrokenUse[]; possible: string[] } {
+export function compareStates(before: ProjectState, after: ProjectState, changes: FileChange[], root: string): { broken: BrokenUse[]; possible: string[] } {
   const broken = new Map<string, BrokenUse>();
   const possible = new Map<string, Set<string>>();
   const moved = new Map(changes.filter(change => change.from && change.to).map(change => [change.from!, change.to!]));
   const touched = new Set(changes.filter(change => change.from).map(change => change.from!));
   const filesAfter = new Set(after.parsed.map(file => file.filePath));
   const placeAfter = (file: string) => moved.get(file) ?? (touched.has(file) ? null : file);
+  const placeOf = (file: string) => moved.get(file) ?? file;
   const idAfter = (id: string) => { const file = placeAfter(fileOf(id)); return file === null ? null : file + id.slice(fileOf(id).length); };
   const attributes = (state: ProjectState, id: string) => state.graph.getNodeAttributes(id) as Attributes;
 
@@ -145,7 +185,9 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
   const codeOf = (state: ProjectState, file: string, from = 1, to = Infinity): string => {
     const key = `${state === before ? 'before' : 'after'}\n${file}`;
     if (!lines.has(key)) lines.set(key, state.read(file)?.split(/\r?\n/) ?? null);
-    return withoutComments(lines.get(key)?.slice(from - 1, to) ?? [], file).join('\n');
+    const code = withoutComments(lines.get(key)?.slice(from - 1, to) ?? [], file).join('\n');
+    // PHP's `static::$on` uses the property `on`.
+    return file.endsWith('.php') ? code.replace(/\$(?=\w)/g, '') : code;
   };
   const codeOfNode = (state: ProjectState, id: string): string => {
     const node = attributes(state, id);
@@ -180,6 +222,12 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
     }
     return id;
   };
+  /** Names of variables inside functions that went, and that may still stand there. */
+  const localNames = new Set<string>();
+  const isMember = (node: Attributes) => node.kind === 'method' || node.kind === 'property';
+  let declared: Set<string> | undefined;
+  /** Whether a file of the project gives this name to others. */
+  const isDeclaredSomewhere = (name: string) => (declared ??= new Set(after.graph.filterNodes((_id, node) => node.exported && !isMember(node as Attributes) && node.kind !== 'file').map(id => attributes(after, id).name))).has(name);
   const namesInFile = new Map<string, Set<string>>();
   const unresolvedNames = (file: string) => {
     if (!namesInFile.has(file)) {
@@ -208,6 +256,16 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
     if (file === null) return;
     const where = idAfter(source)!;
     const present = after.graph.hasNode(where);
+    if (present && SCRIPT.test(file) && fileOf(target) !== sourceFile && /^export\s+default\b/.test(codeOfNode(before, target))) {
+      // A default export is imported under any name, so only its declaration counts.
+      const next = after.graph.outNeighbors(where).find(other => fileOf(other) === placeOf(fileOf(target)) && /^export\s+default\b/.test(codeOfNode(after, other)));
+      if (next) {
+        const renamed = codeOfNode(before, target).replace(new RegExp(`(?<![\\w$])${escape(name)}(?![\\w$])`, 'g'), attributes(after, next).name);
+        const reason = changedDeclaration(renamed, codeOfNode(after, next), attributes(before, target).kind, sourceFile);
+        if (reason && !userChanged(source)) addPossible(`The default export of ${fileOf(target)}: ${reason}, but not its use in`, file);
+        return;
+      }
+    }
     if (!touched.has(sourceFile)) {
       const left = usesOfName(after, where, name);
       if (left >= usesOfName(before, source, name)) return;
@@ -228,7 +286,8 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
       && code === codeOfNode(before, source) && timesNamed(codeOf(after, file), name) < timesNamed(codeOf(before, sourceFile), name);
     if (standsAlone || unresolvedNames(file).has(name)) addBroken(file, name, what);
     // A local name belongs to the function around it, which was changed with it.
-    else if (!isLocalTo(target, source)) addPossible(`${what}, and the name still stands in`, file);
+    else if (isLocalTo(target, source)) localNames.add(name);
+    else addPossible(`${what}, and the name still stands in`, file);
   };
   const possibleUsers = (id: string, subject: string, gone: boolean) => {
     for (const { source } of openUses(before.graph, id)) {
@@ -236,6 +295,16 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
       if (file === null) continue;
       if (gone ? !touched.has(fileOf(source)) || hasName(codeOf(after, file), attributes(before, id).name) : !userChanged(source)) addPossible(subject, file);
     }
+  };
+
+  /** Files in the same folder as a file, or with a link to it, after the change. */
+  const neighborsOf = (path: string): string[] => {
+    const now = placeAfter(path) ?? moved.get(path);
+    const found = new Set<string>();
+    if (now == null) return [];
+    for (const { filePath } of after.parsed) if (filePath.slice(0, filePath.lastIndexOf('/') + 1) === now.slice(0, now.lastIndexOf('/') + 1)) found.add(filePath);
+    after.graph.forEachEdge((_edge, _attributes, _source, _target, from, to) => { if (to.filePath === now) found.add(from.filePath); });
+    return [...found].filter(file => file !== now && family(file) === family(now));
   };
 
   before.graph.forEachNode((id, raw) => {
@@ -251,6 +320,14 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
       // A method can be the one that an interface or a base class asks for.
       const owner = next === null ? null : id.slice(0, id.lastIndexOf('.'));
       if (owner && owner.includes('::') && before.graph.hasNode(owner) && after.graph.hasNode(idAfter(owner)!)) {
+        const type = attributes(before, owner).name;
+        if (isMember(node) && (CONSTRUCTORS.has(node.name) || node.name === type)
+          && /\(\s*(?:self\s*,?)?\s*[^)\s]/.test(codeOfNode(before, id))) {
+          for (const source of new Set([...before.graph.inNeighbors(owner), ...before.graph.inNeighbors(id)])) {
+            const file = placeAfter(fileOf(source));
+            if (source !== owner && file !== null && !userChanged(source) && givesValues(codeOfNode(before, source), type)) addPossible(`${what}, and ${type} is made with values in`, file);
+          }
+        }
         for (const parent of after.graph.outNeighbors(idAfter(owner)!)) {
           const kind = after.graph.getEdgeAttribute(idAfter(owner)!, parent, 'kind');
           const inherited = `${parent}.${node.name}`;
@@ -294,16 +371,134 @@ export function compareStates(before: ProjectState, after: ProjectState, changes
         if (builds ? kind !== 'references-type' : before.graph.hasNode(`${source}.${node.name}`)) all.add(source);
       }
     }
+    const lost = reason ? [] : lostMembers(old, fresh, node.kind, node.filePath);
+    const hasOwn = (name: string) => before.graph.hasNode(`${id}.${name}`);
+    if (lost.length && TYPE_KINDS.has(node.kind)) before.graph.forEachNode(other => { if (other.startsWith(`${id}.`)) all.add(other); });
     for (const source of all) {
       const where = idAfter(source);
       if (!where || userChanged(source)) continue;
       const file = fileOf(where);
       if (reason) { addPossible(`${label}: ${reason}, but not its use in`, file); continue; }
-      const lost = lostMembers(old, fresh, codeOfNode(before, source), node.kind).filter(name => !namesKnownIn(file).has(name));
-      if (lost.length) addPossible(`${lost.join(', ')} left ${label}, and may be read in`, file);
+      const code = codeOfNode(before, source);
+      const read = lost.filter(name => (readsMember(code, name) || (source.startsWith(`${id}.`) || node.kind === 'enum') && hasName(code, name, false))
+        && (hasOwn(name) ? !namesKnownIn(file).has(name) : true));
+      if (read.length) addPossible(`${read.join(', ')} left ${label}, and may be read in`, file);
+    }
+    // A field that is no symbol of its own has no possible uses, so they are looked for here.
+    const loose = TYPE_KINDS.has(node.kind) && !SCRIPT.test(node.filePath) ? lost.filter(name => !hasOwn(name)) : [];
+    if (loose.length) for (const file of neighborsOf(node.filePath)) {
+      const code = codeOf(after, file);
+      const read = loose.filter(name => readsMember(code, name) || node.kind === 'enum' && family(file) === 'c' && hasName(code, name, false));
+      if (read.length) addPossible(`${read.join(', ')} left ${label}, and may be read in`, file);
     }
     if (reason) possibleUsers(id, `${label}: ${reason}, and it may be used in`, false);
   });
+
+  // A name that lost its import or its declaration, while the file still uses it.
+  const linksOf = (state: ProjectState, file: string) => {
+    const found = new Map<string, Set<string>>();
+    state.graph.forEachEdge((_edge, _attributes, _source, target, from, to) => {
+      if (from.filePath === file) { const targets = found.get(to.name); if (targets) targets.add(target); else found.set(to.name, new Set([target])); }
+    });
+    return found;
+  };
+  /** The files that a file loads, directly or through others. */
+  const loadsOf = (state: ProjectState, file: string): Set<string> => {
+    const links = new Map<string, string[]>();
+    state.graph.forEachEdge((_edge, link, _source, _target, from, to) => {
+      if (link.kind === 'imports' && from.filePath !== to.filePath) { const files = links.get(from.filePath); if (files) files.push(to.filePath); else links.set(from.filePath, [to.filePath]); }
+    });
+    const found = new Set<string>();
+    const open = [file];
+    while (open.length) for (const next of links.get(open.pop()!) ?? []) if (!found.has(next)) { found.add(next); open.push(next); }
+    return found;
+  };
+  /** Whether a file exports a name, also through `export *`. Null when Depwire can't tell. */
+  const givesName = (path: string, name: string, seen = new Set<string>()): boolean | null => {
+    if (seen.has(path)) return false;
+    seen.add(path);
+    const text = filesAfter.has(path) ? after.read(path) : null;
+    const given = text === null ? null : exportsOf(path, text, root);
+    if (!given) return null;
+    if (given.names.includes(name)) return true;
+    const passed = given.from.map(next => givesName(next, name, seen));
+    return passed.includes(true) ? true : passed.includes(null) ? null : false;
+  };
+  /** A name that is there without an import. One that Depwire does not know counts as such when other files use it too. */
+  const isKnownGlobal = (name: string, path: string): boolean => {
+    if (!/^[A-Z]/.test(name) || path.endsWith('.py')) return isGlobalName(name, path);
+    if (isGlobalName(name, path)) return !isDeclaredSomewhere(name);
+    if (isDeclaredSomewhere(name)) return false;
+    return before.parsed.some(({ filePath: file }) => file !== path && /\.[cm]?[jt]sx?$/.test(file) && hasName(codeOf(before, file), name, false));
+  };
+  const isKnownPackage = (specifier: string, file: string): boolean => {
+    if (specifier.startsWith('node:')) return NODE_MODULES.has(specifier.slice(5));
+    const name = /^(?:@[\w.-]+\/)?[\w.-]+(?=\/|$)/.exec(specifier)?.[0];
+    if (!name || NODE_MODULES.has(name) || before.parsed.some(item => item.unresolvedImports?.some(other => other.specifier === specifier || other.specifier.startsWith(`${name}/`) || other.specifier === name))) return true;
+    let found = false;
+    for (let folder = file; folder;) {
+      folder = folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
+      try {
+        const manifest = JSON.parse(after.read(`${folder}${folder && '/'}package.json`) ?? 'null');
+        if (!manifest) continue;
+        found = true;
+        const listed = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies'].flatMap(key => Object.keys(manifest[key] ?? {}));
+        if (manifest.name === name || listed.includes(name) || listed.includes(`@types/${name.replace(/^@(.*)\//, '$1__')}`)) return true;
+      } catch { return true; }
+    }
+    return !found;
+  };
+  for (const { from, to } of changes) {
+    const text = to === null || !filesAfter.has(to) ? null : after.read(to);
+    if (to === null || text === null) continue;
+    const now = namesOf(to, text, root);
+    const oldText = from === null ? null : before.read(from);
+    const old = oldText === null ? null : namesOf(from!, oldText, root);
+    if (!now || (oldText !== null && !old)) continue;
+    const linkedNow = linksOf(after, to);
+    const linkedBefore = from === null ? new Map<string, Set<string>>() : linksOf(before, from);
+    const oldCode = from === null ? '' : codeOf(before, from);
+    for (const name of now.open) {
+      if (now.exact ? [...linkedNow.get(name) ?? []].some(target => fileOf(target) !== to && !isMember(attributes(after, target))) : namesKnownIn(to).has(name)) continue;
+      const standing = [...linkedBefore.get(name) ?? []].filter(target => { const next = idAfter(target); return next !== null && after.graph.hasNode(next) && fileOf(target) !== from && !(now.exact && isMember(attributes(before, target))); });
+      const isNew = !old?.open.has(name);
+      // An open name is none of the file's own, so a link to a variable of that name elsewhere in the file is another thing.
+      const wasLinked = [...linkedBefore.get(name) ?? []].some(target => !now.exact || fileOf(target) !== from);
+      if (standing.length && (isNew || !now.exact)) {
+        const target = attributes(before, standing[0]).filePath;
+        if (now.exact) addBroken(to, name, `${name} is still used, but ${to} no longer takes it from ${target}`);
+        else addPossible(`${name} is still used, but no longer leads to ${target}, in`, to);
+      } else if (isNew && (localNames.has(name) || (!wasLinked && !isBuiltIn(name, to))) && hasName(oldCode, name, false)) addPossible(`${name} is used, but is no longer declared or imported, in`, to);
+      else if (!now.exact && old?.imported.has(name) && !now.imported.has(name)) addPossible(`${name} is used, but is no longer imported, in`, to);
+      else if (now.exact && isNew && !wasLinked && !isBuiltIn(name, to) && !isKnownGlobal(name, to)) addPossible(`${name} is used, and no file that Depwire reads declares it, in`, to);
+    }
+    for (const target of now.types) {
+      const path = fileOf(target); const name = target.slice(path.length + 2);
+      if (!old?.types.includes(target) && filesAfter.has(path) && givesName(path, name) === false) addBroken(to, name, `${path} does not export ${name}`);
+    }
+    for (const specifier of now.packages) if (!old?.packages.includes(specifier) && !isKnownPackage(specifier, to)) addPossible(specifier.startsWith('node:') ? `${specifier} is no module of Node, in` : `${specifier} is in no package.json around`, to);
+    // A field of an object or of a type written in place is no symbol: it went when the file only reads it now.
+    if (from !== null && /\.[cm]?[jt]sx?$/.test(to)) {
+      const code = codeOf(after, to);
+      const keys = new Set([...oldCode.matchAll(/(?<=^|[{,;(]|\breadonly)\s*([\p{L}_$][\p{L}\p{N}_$]*)\??\s*:(?!:)/gmu)].map(match => match[1]));
+      for (const key of keys) {
+        if (linkedNow.has(key) || new RegExp(`(?<![\\w$.])${escape(key)}(?![\\w$])`).test(code) || !new RegExp(`\\.${escape(key)}(?![\\w$])`).test(code)) continue;
+        addPossible(`${key} was removed from an object or a type, and is still read in`, to);
+      }
+    }
+    if (now.exact || from === null) continue;
+    // `#include "a.h"` or `require_relative 'a'` went, and names from that file are still used.
+    const [loadedBefore, loadedNow] = [loadsOf(before, from), new Set([...loadsOf(after, to)])];
+    for (const path of loadedBefore) {
+      const next = placeAfter(path) ?? placeOf(path);
+      if (loadedNow.has(next) || !filesAfter.has(next) || next === to) continue;
+      const names = new Set(after.graph.filterNodes((_id, node) => node.filePath === next && node.kind !== 'file' && node.kind !== 'property' && now.open.has(node.name)).map(id => attributes(after, id).name));
+      // A C header names functions whose code stands elsewhere.
+      if (/\.h\w*$/.test(next)) after.graph.forEachEdge((_edge, link, _source, _target, from, target) => { if (from.filePath === next && link.kind !== 'imports' && now.open.has(target.name) && !loadedNow.has(target.filePath)) names.add(target.name); });
+      for (const other of loadedNow) after.graph.forEachNode((_id, node) => { if (node.filePath === other) names.delete(node.name); });
+      if (names.size) addPossible(`${[...names].sort(compareCanonical).slice(0, 3).join(', ')} is still used, but ${next} is no longer loaded, in`, to);
+    }
+  }
 
   // An object may go to code outside the project, which then calls its functions. Objects without a
   // name are numbered, so they are compared by their text.

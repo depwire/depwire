@@ -520,7 +520,7 @@ function reconstructParsedFiles(
 }
 
 /** A field and a method of a class can share a name, and then need two ids. The method keeps the plain one. */
-function separateFields(symbols: SymbolNode[]): void {
+export function separateFields(symbols: SymbolNode[]): void {
   const functions = new Set(symbols.filter(symbol => symbol.kind === 'method' || symbol.kind === 'function').map(symbol => symbol.id));
   for (const symbol of symbols) if (functions.has(symbol.id) && ['property', 'variable', 'constant'].includes(symbol.kind)) symbol.id += ':field';
 }

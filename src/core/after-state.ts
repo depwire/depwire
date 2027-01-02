@@ -8,10 +8,27 @@ import { isSkippedEntry, isSourceFile } from '../utils/files.js';
 const LEFT_OUT = new Set(['.git', '.depwire', 'node_modules']);
 
 const HOLDER = 'depwire-verify-';
+const LEFTOVER_AGE = 10 * 60 * 1000;
 /** Settings above the project, such as a shared tsconfig.json or a go.mod, are found up to here. */
 const PARENTS = 4;
 
 export interface Workspace { root: string; remove: () => void }
+
+/** Removes the copies of runs that were stopped halfway, as with Ctrl-C. A copy belongs to the process in its name. */
+function removeLeftovers(): void {
+  let entries: string[];
+  try { entries = readdirSync(tmpdir()); } catch { return; }
+  for (const entry of entries) {
+    const owner = Number(/^depwire-verify-(\d+)-/.exec(entry)?.[1]);
+    if (!owner || owner === process.pid) continue;
+    try { process.kill(owner, 0); continue; } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue; }
+    try {
+      const path = join(tmpdir(), entry);
+      // The process may run elsewhere, such as in a container that shares this folder.
+      if (Date.now() - lstatSync(path).mtimeMs > LEFTOVER_AGE) rmSync(path, { recursive: true, force: true });
+    } catch { /* another run took it, or it belongs to someone else */ }
+  }
+}
 
 /**
  * A copy of the project in a temporary folder, with some files replaced (or left out, when the text
@@ -19,7 +36,8 @@ export interface Workspace { root: string; remove: () => void }
  * them. The folder keeps its name, because some languages name a project after its folder.
  */
 export function copyProject(root: string, replaced: Map<string, string | null>): Workspace {
-  const holder = mkdtempSync(join(tmpdir(), HOLDER));
+  removeLeftovers();
+  const holder = mkdtempSync(join(tmpdir(), `${HOLDER}${process.pid}-`));
   const parents: string[] = [];
   for (let at = dirname(resolve(root)); parents.length < PARENTS && dirname(at) !== at; at = dirname(at)) parents.unshift(at);
   const target = join(holder, ...parents.map(parent => basename(parent)), basename(resolve(root)) || 'project');

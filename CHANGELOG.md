@@ -52,6 +52,9 @@
 - `verify_change` finds the path of a deleted or renamed file in any text file of the
   project, such as an HTML page, a Vue file, a workflow or a Makefile. This corrects
   22 kinds of deletion that were called safe and were not.
+- `verify_change` sees names that lose their import or declaration in a changed file,
+  fields and constructors that go while they are used, and, in JavaScript, TypeScript
+  and Python, new names that nothing declares.
 - JSX text with ` & ` and types such as `f<typeof import('./x')>()` no longer count as
   syntax errors.
 
