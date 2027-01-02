@@ -168,13 +168,15 @@ describe('the input', () => {
     expect(await verify(root, { unified_diff: diff })).toEqual(await verify(root, { file_path: 'lib.ts', new_content: '' }));
   });
   it('names that git writes in quotes, and names with spaces', async () => {
-    const files = { 'größe "a".ts': lib, 'with space.ts': 'export const a = 1;\n', 'main.ts': "import { run } from './größe \"a\".js';\nexport const x = () => run(1);\n" };
+    // Windows has no file names with a quotation mark.
+    const name = process.platform === 'win32' ? 'größe a' : 'größe "a"';
+    const files = { [`${name}.ts`]: lib, 'with space.ts': 'export const a = 1;\n', 'main.ts': `import { run } from './${name}.js';\nexport const x = () => run(1);\n` };
     const root = project(files);
-    const diff = diffOf(root, () => write(root, { 'größe "a".ts': lib.replace('run', 'go'), 'with space.ts': 'export const a = 2;\n' }));
+    const diff = diffOf(root, () => write(root, { [`${name}.ts`]: lib.replace('run', 'go'), 'with space.ts': 'export const a = 2;\n' }));
     expect(diff).toContain('\\303\\266');
     const result = await verify(root, { unified_diff: diff });
     expect(result.error_reason).toBeNull();
-    expect(result.affected_files).toEqual(expect.arrayContaining(['größe "a".ts', 'with space.ts']));
+    expect(result.affected_files).toEqual(expect.arrayContaining([`${name}.ts`, 'with space.ts']));
     expect(result.broken_imports.map(item => item.file)).toEqual(['main.ts']);
   });
   it('renames, mode changes, empty files and binary files', async () => {
