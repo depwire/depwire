@@ -1,6 +1,5 @@
 /**
  * Files that another file still loads. Deleting them must not be called safe.
- * KNOWN_GAPS still are. Move a case to FIXED when its answer is corrected.
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,15 +12,13 @@ import { verifyChange } from '../../src/core/verify-change.js';
 type Case = [name: string, target: string, importer: string, source: string, extra?: Record<string, string>];
 const paths = (value: object) => ({ 'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', ...value } }) });
 
-const FIXED: Case[] = [
+const LOADS: Case[] = [
   ['static import', 'target.ts', 'main.ts', "import { run } from './target.js'; run();"],
   ['import()', 'target.ts', 'main.ts', "export const load = () => import('./target.js');"],
   ['tsconfig alias', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();", paths({ paths: { '@/*': ['./src/*'] } })],
   ['workspace package with src', 'packages/lib/src/index.ts', 'packages/app/src/main.ts', "import { run } from '@x/lib'; run();",
     { 'package.json': '{"workspaces":["packages/*"]}', 'packages/app/package.json': '{"name":"@x/app"}', 'packages/lib/package.json': '{"name":"@x/lib"}' }],
   ['tsconfig alias in a JavaScript file', 'src/target.ts', 'main.js', "import { run } from '@/target'; run();", paths({ allowJs: true, paths: { '@/*': ['./src/*'] } })],
-];
-const KNOWN_GAPS: Case[] = [
   ['alias known only to Vite', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();"],
   ['second folder of a paths entry', 'src/target.ts', 'main.ts', "import { run } from '@/target'; run();", paths({ paths: { '@/*': ['./gen/*', './src/*'] } })],
   ['baseUrl', 'src/target.ts', 'main.ts', "import { run } from 'src/target'; run();", paths({})],
@@ -67,6 +64,5 @@ async function isCalledSafe([, target, importer, source, extra]: Case): Promise<
 }
 
 describe('deleting a file that is still loaded', () => {
-  it.each(FIXED)('is not safe: %s', async (...item) => expect(await isCalledSafe(item)).toBe(false));
-  it.each(KNOWN_GAPS)('is still wrongly called safe: %s', async (...item) => expect(await isCalledSafe(item)).toBe(true));
+  it.each(LOADS)('is not safe: %s', async (...item) => expect(await isCalledSafe(item)).toBe(false));
 });

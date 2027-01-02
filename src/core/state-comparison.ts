@@ -1,0 +1,442 @@
+import type { DirectedGraph } from 'graphology';
+import type { ParsedFile } from '../parser/types.js';
+import { compareCanonical } from '../graph/order.js';
+import type { FileChange } from './change-set.js';
+import { isSkippedEntry } from '../utils/files.js';
+
+export interface BrokenUse { file: string; missing_symbol: string; reason: string }
+export interface ProjectState {
+  graph: DirectedGraph;
+  parsed: ParsedFile[];
+  /** The text of a file in this state, or null when it has none. */
+  read: (path: string) => string | null;
+}
+interface Attributes {
+  name: string; kind: string; filePath: string; startLine: number; endLine: number; exported?: boolean;
+  metadata?: { functionValue?: boolean; possibleUses?: number; possibleUseSites?: Array<{ source: string; line: number }> };
+}
+
+const SCRIPT = /\.(?:tsx?|jsx?|[cm][jt]s)$/;
+const HASH_COMMENTS = /\.(?:py|rb|rake|gemspec|ru|[rR]|mojo)$/;
+const LINE_ENDS = /\.(?:py|rb|rake|gemspec|ru|mojo)$/;
+const CONSTRUCTORS = new Set(['constructor', '__init__', '__construct', 'initialize', 'init']);
+/** An import that names a project file or symbol that is not there. */
+const MISSING = new Set(['relative-not-found', 'first-party-not-found']);
+const UNCLEAR = new Set(['unproven-symbol', 'alias-unresolved', 'workspace-package', 'chain-exceeded-depth', 'ambiguous-reexport', 'other']);
+
+const fileOf = (id: string) => id.slice(0, id.indexOf('::'));
+const escape = (name: string) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hasName = (text: string, name: string, member = true) => new RegExp(`(?<![\\w$${member ? '' : '.'}])${escape(name)}(?![\\w$]${member ? '' : '|\\s*:(?!:)'})`).test(text);
+
+/** Code without whole-line comments and outer spaces, so that layout and comments change nothing. */
+function withoutComments(lines: string[], file: string): string[] {
+  const hash = HASH_COMMENTS.test(file);
+  let block = false;
+  return lines.map(line => line.trim()).filter(line => {
+    if (hash) return line && !line.startsWith('#');
+    if (block) { if (line.includes('*/')) block = false; return false; }
+    if (line.startsWith('/*')) { block = !line.includes('*/'); return block ? false : !line.endsWith('*/'); }
+    return line && !line.startsWith('//');
+  });
+}
+
+/** The part of a declaration that its users depend on: everything up to the body. */
+function headOf(code: string, file: string): string {
+  let depth = 0;
+  let seenParameters = false;
+  for (let i = 0; i < code.length; i++) {
+    const char = code[i];
+    if (char === '"' || char === "'" || char === '`') {
+      const end = code.indexOf(char, i + 1);
+      if (end < 0) break;
+      i = end;
+    } else if (char === '(' || char === '[') depth++;
+    else if (char === ')' || char === ']') { depth--; if (!depth && char === ')') seenParameters = true; }
+    else if (depth) continue;
+    else if (char === '{') {
+      // `: { a: string } {` is a type in TypeScript, not the body.
+      if (!SCRIPT.test(file) || !/[:|&<]\s*$/.test(code.slice(0, i))) return code.slice(0, i).trim();
+      depth++;
+      for (i++; i < code.length && depth; i++) { if (code[i] === '{') depth++; else if (code[i] === '}') depth--; }
+      i--;
+    } else if (char === ';' || (char === '=' && code[i + 1] === '>')) return code.slice(0, i).trim();
+    else if (char === '=' && seenParameters && !SCRIPT.test(file) && code[i + 1] !== '=') return code.slice(0, i).trim();
+    else if (char === '\n' && LINE_ENDS.test(file) && !/^\s*@|[,\\]\s*$/.test(code.slice(0, i).split('\n').at(-1)!)) return code.slice(0, i).trim();
+  }
+  return code;
+}
+
+const FUNCTION_VALUE = /=\s*(?:async\b\s*)?(?:function\b|<|\([^=]*\)\s*(?::[^=]*)?=>|\w+\s*=>)/;
+/** What kind of value a variable starts with, as far as the text shows it. */
+function valueKind(code: string): string {
+  const value = /(?<![=!<>])=(?![=>])\s*([\s\S]*)$/.exec(code)?.[1] ?? '';
+  if (/^["'`]/.test(value)) return 'text';
+  if (/^-?\d/.test(value)) return 'number';
+  if (/^(?:true|false|True|False)\b/.test(value)) return 'boolean';
+  return value[0] === '[' || value[0] === '{' ? value[0] : /^(?:(?:await|new)\s+)*[\w$.]+/.exec(value)?.[0] ?? '';
+}
+
+/** Why users of a declaration may no longer fit it, or null when its visible part is the same. */
+function changedDeclaration(before: string, after: string, kind: string, file: string): string | null {
+  // Whether it is exported is judged on its own.
+  [before, after] = [before, after].map(text => text.replace(/^export\s+(?:default\s+)?/, ''));
+  if (before === after) return null;
+  const flat = (text: string) => text.replace(/\s+/g, ' ');
+  if (kind === 'interface' || kind === 'type_alias' || /^(?:\w+\s+)*abstract\b/.test(after)) return flat(before) === flat(after) || (kind === 'interface' || kind === 'type_alias') && addsOnlyOptional(flat(before), flat(after)) ? null : 'its declaration changed';
+  if (kind === 'variable' || kind === 'constant' || kind === 'property') {
+    const callable = FUNCTION_VALUE.test(before) || FUNCTION_VALUE.test(after);
+    if (!callable) {
+      const type = (text: string) => flat(text.split(/(?<![=!<>])=(?![=>])/)[0]);
+      return type(before) !== type(after) || valueKind(before) !== valueKind(after) ? 'its declaration changed' : null;
+    }
+  } else if (kind === 'enum' || kind === 'export' || kind === 'import' || kind === 'module') return null;
+  const [oldHead, newHead] = [flat(headOf(before, file)), flat(headOf(after, file))];
+  if (oldHead !== newHead && !(kind !== 'class' && addsOnlyOptional(oldHead, newHead))) return 'its declaration changed';
+  const returns = (text: string) => /\breturn\s*[^\s;}]/.test(text);
+  return (kind === 'function' || kind === 'method') && returns(before) && !returns(after) ? 'it no longer returns a value' : null;
+}
+
+/** Whether the new text only adds parts that a user may leave out: optional members or parameters. */
+function addsOnlyOptional(before: string, after: string): boolean {
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start++;
+  let end = 0;
+  while (end < before.length - start && before.at(-1 - end) === after.at(-1 - end)) end++;
+  if (start + end < before.length) return false;
+  // The same text can be cut in several places, such as after either of two equal line ends.
+  const added = after.slice(start, after.length - end);
+  return added.trim().replace(/^[,;]|[,;]$/g, '').split(/[,;\n](?![^({[<]*[)}\]>])/).every(part =>
+    !part.trim() || /^\s*(?:readonly\s+)?[\w$]+\s*(?:\?\s*(?:[:(].*)?|(?::[^=]*)?=(?!>).*)$/s.test(part));
+}
+
+/** Names that left a declaration and that this user still reads as a member. */
+function lostMembers(before: string, after: string, user: string, kind: string): string[] {
+  const kept = new Set(after.match(/[A-Za-z_$][\w$]*/g) ?? []);
+  // Of a function, only an object that it gives back has members that a user can see.
+  const callable = kind === 'function' || kind === 'method';
+  if (callable && !/\breturn\s*\(?\s*\{|=>\s*\(\s*\{/.test(before)) return [];
+  const members = new Set([...before.matchAll(/(?:^|[{,;]\s*|\bthis\.)(?:(?:public|readonly|static|protected|override|declare|async|get|set)\s+)*([A-Za-z_$][\w$]*)\s*[?!]?\s*(?=[:,}=(;]|$)/gm)].map(match => match[1]));
+  return [...members].filter(name => !kept.has(name) && new RegExp(`(?:\\.|->|::|\\?\\.)${escape(name)}(?![\\w$])|[{,]\\s*${escape(name)}\\s*(?=[,:}=])`).test(user));
+}
+
+/**
+ * Compares the uses that stood before a change with the code after it
+ * (recon/VERIFY-CHANGE-VERDICT-CONTRACT.md, addendum 10).
+ */
+export function compareStates(before: ProjectState, after: ProjectState, changes: FileChange[]): { broken: BrokenUse[]; possible: string[] } {
+  const broken = new Map<string, BrokenUse>();
+  const possible = new Map<string, Set<string>>();
+  const moved = new Map(changes.filter(change => change.from && change.to).map(change => [change.from!, change.to!]));
+  const touched = new Set(changes.filter(change => change.from).map(change => change.from!));
+  const filesAfter = new Set(after.parsed.map(file => file.filePath));
+  const placeAfter = (file: string) => moved.get(file) ?? (touched.has(file) ? null : file);
+  const idAfter = (id: string) => { const file = placeAfter(fileOf(id)); return file === null ? null : file + id.slice(fileOf(id).length); };
+  const attributes = (state: ProjectState, id: string) => state.graph.getNodeAttributes(id) as Attributes;
+
+  const addBroken = (file: string, name: string, reason: string) => {
+    const key = JSON.stringify([file, name]);
+    if (!broken.has(key)) broken.set(key, { file, missing_symbol: name, reason });
+  };
+  const addPossible = (subject: string, file: string) => {
+    if (!possible.has(subject)) possible.set(subject, new Set());
+    possible.get(subject)!.add(file);
+  };
+  const lines = new Map<string, string[] | null>();
+  const codeOf = (state: ProjectState, file: string, from = 1, to = Infinity): string => {
+    const key = `${state === before ? 'before' : 'after'}\n${file}`;
+    if (!lines.has(key)) lines.set(key, state.read(file)?.split(/\r?\n/) ?? null);
+    return withoutComments(lines.get(key)?.slice(from - 1, to) ?? [], file).join('\n');
+  };
+  const codeOfNode = (state: ProjectState, id: string): string => {
+    const node = attributes(state, id);
+    return node.kind === 'file' ? codeOf(state, node.filePath) : codeOf(state, node.filePath, node.startLine, node.endLine);
+  };
+  /** How many things with this name a place uses. */
+  const usesOfName = (state: ProjectState, source: string, name: string) => !state.graph.hasNode(source) ? 0
+    : state.graph.outNeighbors(source).filter(target => attributes(state, target).name === name).length;
+  /** The code of a user changed in the same change, so that its author saw it. */
+  const userChanged = (source: string): boolean => {
+    if (!touched.has(fileOf(source))) return false;
+    const next = idAfter(source);
+    return !next || !after.graph.hasNode(next) || codeOfNode(before, source) !== codeOfNode(after, next);
+  };
+  let known: Map<string, Set<string>> | undefined;
+  /** Names that a file declares or links to after the change. */
+  const namesKnownIn = (file: string): Set<string> => {
+    if (!known) {
+      known = new Map();
+      const add = (path: string, name: string) => { const names = known!.get(path); if (names) names.add(name); else known!.set(path, new Set([name])); };
+      after.graph.forEachNode((_id, node) => add(node.filePath, node.name));
+      after.graph.forEachEdge((_edge, _attributes, _source, _target, from, to) => add(from.filePath, to.name));
+    }
+    return known.get(file) ?? new Set();
+  };
+  /** What a re-export leads to, when that has the same name. */
+  const declarationOf = (id: string): string => {
+    const seen = new Set<string>();
+    while (!seen.has(id) && attributes(after, id).kind === 'export') {
+      seen.add(id);
+      id = after.graph.outNeighbors(id).find(target => attributes(after, target).name === attributes(after, id).name) ?? id;
+    }
+    return id;
+  };
+  const namesInFile = new Map<string, Set<string>>();
+  const unresolvedNames = (file: string) => {
+    if (!namesInFile.has(file)) {
+      const record = after.parsed.find(item => item.filePath === file);
+      const old = before.parsed.find(item => placeAfter(item.filePath) === file);
+      const names = (item?: ParsedFile) => [...(item?.unresolvedCalls ?? []).filter(call => call.reason === 'no-local-target' || call.reason === 'receiver-not-local')
+        .map(call => call.callee.split('.').at(-1)!), ...(item?.unresolvedTypeRefs ?? []).map(ref => ref.typeName)];
+      const known = new Set(names(old));
+      namesInFile.set(file, new Set(names(record).filter(name => !known.has(name))));
+    }
+    return namesInFile.get(file)!;
+  };
+
+  /** Whether a name belongs to a function that the source is, or stands in. */
+  const isLocalTo = (target: string, source: string): boolean => {
+    const owner = target.slice(0, target.lastIndexOf('.'));
+    if (target.startsWith(`${source}.`)) return true;
+    return owner.includes('::') && source.startsWith(`${owner}.`) && before.graph.hasNode(owner) && ['function', 'method'].includes(attributes(before, owner).kind);
+  };
+  /** A use of something that is gone. */
+  const checkGone = (source: string, target: string, what: string) => {
+    if (onlyStandsFor(before.graph, source, target, () => codeOfNode(before, source))) return;
+    const { name } = attributes(before, target);
+    const sourceFile = fileOf(source);
+    const file = placeAfter(sourceFile);
+    if (file === null) return;
+    const where = idAfter(source)!;
+    const present = after.graph.hasNode(where);
+    if (!touched.has(sourceFile)) {
+      const left = usesOfName(after, where, name);
+      if (left >= usesOfName(before, source, name)) return;
+      if (goesThroughType(before.graph, source, target, left > 0)) addPossible(`${what}, and a method with that name is called in`, file);
+      else addBroken(file, name, what);
+      return;
+    }
+    const code = present ? codeOfNode(after, where) : codeOf(after, file);
+    const removed = attributes(before, target);
+    // `lib.run` can be a use of the exported `run`, but not of a local variable with that name.
+    const member = removed.exported || removed.kind === 'method' || removed.kind === 'property';
+    if (name === '__file__' || !hasName(code, name, member)) return;
+    const linked = present && attributes(after, where).kind !== 'file' ? usesOfName(after, where, name) > 0
+      : namesKnownIn(file).has(name);
+    if (linked) return;
+    // Code that still stands as it was, in a file where nothing new can declare the name.
+    const standsAlone = !(removed.kind === 'method' || removed.kind === 'property') && fileOf(target) === sourceFile && present && attributes(after, where).kind !== 'file'
+      && code === codeOfNode(before, source) && timesNamed(codeOf(after, file), name) < timesNamed(codeOf(before, sourceFile), name);
+    if (standsAlone || unresolvedNames(file).has(name)) addBroken(file, name, what);
+    // A local name belongs to the function around it, which was changed with it.
+    else if (!isLocalTo(target, source)) addPossible(`${what}, and the name still stands in`, file);
+  };
+  const possibleUsers = (id: string, subject: string, gone: boolean) => {
+    for (const { source } of openUses(before.graph, id)) {
+      const file = placeAfter(fileOf(source));
+      if (file === null) continue;
+      if (gone ? !touched.has(fileOf(source)) || hasName(codeOf(after, file), attributes(before, id).name) : !userChanged(source)) addPossible(subject, file);
+    }
+  };
+
+  before.graph.forEachNode((id, raw) => {
+    const node = raw as Attributes;
+    const next = idAfter(id);
+    const isFile = node.kind === 'file';
+    const gone = next === null || (isFile ? !filesAfter.has(fileOf(next)) : !after.graph.hasNode(next));
+    const label = isFile ? node.filePath : `${node.name} in ${node.filePath}`;
+    if (gone) {
+      const what = next === null ? `${label} was deleted` : isFile ? `${label} is no longer read` : `${label} was removed`;
+      for (const source of before.graph.inNeighbors(id)) if (source !== id) checkGone(source, id, what);
+      if (!isFile) possibleUsers(id, `${what}, and may be used in`, true);
+      // A method can be the one that an interface or a base class asks for.
+      const owner = next === null ? null : id.slice(0, id.lastIndexOf('.'));
+      if (owner && owner.includes('::') && before.graph.hasNode(owner) && after.graph.hasNode(idAfter(owner)!)) {
+        for (const parent of after.graph.outNeighbors(idAfter(owner)!)) {
+          const kind = after.graph.getEdgeAttribute(idAfter(owner)!, parent, 'kind');
+          const inherited = `${parent}.${node.name}`;
+          if (after.graph.hasNode(inherited) && codeOfNode(after, inherited).includes('{') && attributes(after, parent).kind !== 'interface') continue;
+          if ((kind === 'implements' || kind === 'inherits') && hasName(codeOfNode(after, parent), node.name))
+            addPossible(`${what}, and its class still has to match`, attributes(after, parent).filePath);
+        }
+      }
+      return;
+    }
+    if (isFile) return;
+    for (const source of before.graph.inNeighbors(id)) {
+      const where = idAfter(source);
+      if (touched.has(fileOf(source)) || !where || !after.graph.hasNode(where)) continue;
+      if (!after.graph.hasEdge(where, next) && usesOfName(after, where, node.name) < usesOfName(before, source, node.name)) addPossible(`A link to ${label} can no longer be proven from`, fileOf(where));
+    }
+    if (!touched.has(node.filePath)) return;
+    const now = attributes(after, next);
+    const users = before.graph.inNeighbors(id).filter(source => source !== id && !source.startsWith(`${id}.`));
+    if (node.exported && !now.exported) {
+      const what = `${label} is no longer exported`;
+      for (const source of users) {
+        const file = placeAfter(fileOf(source));
+        if (fileOf(source) === node.filePath || file === null) continue;
+        if (userChanged(source) && !hasName(codeOf(after, file), node.name)) continue;
+        if (SCRIPT.test(file)) { if (!after.graph.hasEdge(idAfter(source)!, next) || !touched.has(fileOf(source))) addBroken(file, node.name, what); }
+        else addPossible(`${what}, and is used in`, file);
+      }
+    }
+    const [old, fresh] = [codeOfNode(before, id), codeOfNode(after, declarationOf(next))];
+    if (old === fresh) return;
+    const reason = changedDeclaration(old, fresh, node.kind, node.filePath);
+    const owner = id.slice(0, id.lastIndexOf('.'));
+    const all = new Set(users);
+    // A constructor is used wherever its class is, and a method may be replaced in a subclass.
+    if (reason && node.kind === 'method' && owner.includes('::') && before.graph.hasNode(owner)) {
+      const builds = CONSTRUCTORS.has(node.name) || node.name === attributes(before, owner).name;
+      for (const source of before.graph.inNeighbors(owner)) {
+        const kind = before.graph.getEdgeAttribute(source, owner, 'kind');
+        if (source.startsWith(`${owner}.`)) continue;
+        if (builds ? kind !== 'references-type' : before.graph.hasNode(`${source}.${node.name}`)) all.add(source);
+      }
+    }
+    for (const source of all) {
+      const where = idAfter(source);
+      if (!where || userChanged(source)) continue;
+      const file = fileOf(where);
+      if (reason) { addPossible(`${label}: ${reason}, but not its use in`, file); continue; }
+      const lost = lostMembers(old, fresh, codeOfNode(before, source), node.kind).filter(name => !namesKnownIn(file).has(name));
+      if (lost.length) addPossible(`${lost.join(', ')} left ${label}, and may be read in`, file);
+    }
+    if (reason) possibleUsers(id, `${label}: ${reason}, and it may be used in`, false);
+  });
+
+  // An object may go to code outside the project, which then calls its functions. Objects without a
+  // name are numbered, so they are compared by their text.
+  const functionsOf = (state: ProjectState, file: string) => state.graph.filterNodes((_id, node) => node.filePath === file && node.metadata?.functionValue);
+  const times = (code: string[], start: string) => code.filter(line => line.includes(start)).length;
+  for (const from of touched) {
+    const file = placeAfter(from);
+    if (file === null || !filesAfter.has(file)) continue;
+    const [old, fresh] = [before.read(from), after.read(file)].map(text => text?.split(/\r?\n/) ?? []);
+    const left = functionsOf(after, file).map(id => attributes(after, id).name);
+    const had = functionsOf(before, from);
+    for (const id of had) {
+      const { name, startLine } = attributes(before, id);
+      const text = old[startLine - 1]?.trim();
+      if (!text || times(fresh, text) >= times(old, text) || before.graph.inDegree(id)) continue;
+      if (left.filter(item => item === name).length >= had.filter(item => attributes(before, item).name === name).length) continue;
+      const head = headOfObject(old, startLine, name);
+      if (head !== null && times(fresh, head) >= times(old, head)) addPossible(`${name} left an object that may be used outside the project, in`, file);
+    }
+  }
+
+  // A link to a name that is no symbol, such as one that a Python package only passes on.
+  const droppedBefore = new Set(droppedLinks(before.graph).map(drop => `${idAfter(drop.source)}\n${idAfter(drop.attemptedTarget)}`));
+  for (const drop of droppedLinks(before.graph)) {
+    const file = placeAfter(fileOf(drop.source));
+    const target = fileOf(drop.attemptedTarget);
+    if (file !== null && placeAfter(target) === null && !touched.has(fileOf(drop.source)) && before.parsed.some(item => item.filePath === target))
+      addBroken(file, drop.attemptedTarget.slice(target.length + 2), `${target} was deleted`);
+  }
+  for (const drop of droppedLinks(after.graph)) if (!droppedBefore.has(`${drop.source}\n${drop.attemptedTarget}`))
+    addPossible(`${drop.attemptedTarget.replace('::', ' has no symbol ')}, which is named in`, fileOf(drop.source));
+
+  const oldRecords = new Map(before.parsed.map(file => [placeAfter(file.filePath), file]));
+  for (const file of after.parsed) {
+    const key = (item: { specifier: string; reason: string }) => `${item.reason}\n${item.specifier}`;
+    const known = new Set((oldRecords.get(file.filePath)?.unresolvedImports ?? []).map(key));
+    for (const item of file.unresolvedImports ?? []) {
+      if (known.has(key(item))) continue;
+      // In JavaScript this is only a module taken as one value, such as `const a = require('./a')`.
+      if (item.reason === 'unproven-symbol' && /\.[cm]?jsx?$/.test(file.filePath)) continue;
+      // Built files are often left out of a project until it is built.
+      const leftOut = item.specifier.split('/').slice(0, -1).some(part => !/^\.{1,2}$/.test(part) && isSkippedEntry(part));
+      if (MISSING.has(item.reason) && !leftOut) addBroken(file.filePath, item.specifier, `${item.specifier} names nothing in the project after the change`);
+      else if (leftOut || UNCLEAR.has(item.reason)) addPossible(`${item.specifier} could not be resolved after the change in`, file.filePath);
+    }
+  }
+  return {
+    broken: [...broken.values()].sort((a, b) => compareCanonical(a.file, b.file) || compareCanonical(a.missing_symbol, b.missing_symbol)),
+    possible: [...possible].sort(([a], [b]) => compareCanonical(a, b)).map(([subject, files]) => `${subject} ${listFiles(files)}`),
+  };
+}
+
+const timesNamed = (text: string, name: string) => (text.match(new RegExp(`(?<![\\w$])${escape(name)}(?![\\w$])`, 'g')) ?? []).length;
+
+/**
+ * Whether a call names a type and not what runs: several methods answer it, or the one that does
+ * belongs to an object in a file that the caller never names, such as a stand-in in a test.
+ */
+export function goesThroughType(graph: DirectedGraph, source: string, target: string, others: boolean): boolean {
+  const removed = graph.getNodeAttributes(target);
+  if (removed.kind !== 'method') return false;
+  if (others) return true;
+  if (!removed.metadata?.functionValue) return false;
+  const file = graph.getNodeAttribute(source, 'filePath');
+  return file !== removed.filePath && !graph.someEdge((_edge, _attributes, _from, _to, from, to) =>
+    from.filePath === file && to.filePath === removed.filePath && to.kind !== 'method' && to.kind !== 'property');
+}
+
+/**
+ * The start of the object around a function in it, such as `serve({`. With it one can tell an object
+ * that lost a member from one that went as a whole.
+ */
+function headOfObject(code: string[], line: number, name: string): string | null {
+  let depth = 0;
+  for (let at = line - 1; at >= 0; at--) {
+    for (let i = at === line - 1 ? code[at].indexOf(name) - 1 : code[at].length - 1; i >= 0; i--) {
+      if (code[at][i] === '}') depth++;
+      else if (code[at][i] === '{' && depth-- === 0) return code[at].slice(0, i + 1).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * A method of an interface or base class leads to each method that can run in its place. It names none
+ * of them, so nothing in it breaks when one goes.
+ */
+export function onlyStandsFor(graph: DirectedGraph, source: string, target: string, code: () => string): boolean {
+  const [from, to] = [graph.getNodeAttributes(source), graph.getNodeAttributes(target)] as [Attributes, Attributes];
+  const isMember = (node: Attributes) => node.kind === 'method' || node.kind === 'property';
+  return isMember(from) && isMember(to) && from.name === to.name
+    && (code().match(new RegExp(`(?<![\\w$])${escape(from.name)}(?![\\w$])`, 'g')) ?? []).length <= 1;
+}
+
+interface DroppedLink { source: string; attemptedTarget: string; reason: string }
+/** Links whose end is no symbol of the project. */
+export const droppedLinks = (graph: DirectedGraph): DroppedLink[] =>
+  ([...(graph.getAttribute('edgeDrops') ?? []), ...(graph.getAttribute('crossLanguageDrops') ?? [])] as DroppedLink[])
+    .filter(drop => drop.reason.startsWith('missing-'));
+
+/** The graph with a dropped link between two files as a link of those files, so that no cycle goes unseen. */
+export function withDroppedLinks(graph: DirectedGraph): DirectedGraph {
+  const dropped = droppedLinks(graph);
+  if (!dropped.length) return graph;
+  const inFile = new Map<string, string>();
+  graph.forEachNode((id, node) => { if (!inFile.has(node.filePath)) inFile.set(node.filePath, id); });
+  const full = graph.copy() as DirectedGraph;
+  for (const { source, attemptedTarget } of dropped) {
+    const from = full.hasNode(source) ? source : inFile.get(fileOf(source));
+    const to = inFile.get(fileOf(attemptedTarget));
+    if (from && to && from !== to && fileOf(from) !== fileOf(to) && !full.hasEdge(from, to)) full.addEdge(from, to, { kind: 'imports', filePath: fileOf(from), line: 1 });
+  }
+  return full;
+}
+
+/**
+ * Uses outside its own file that may be of this symbol. A member of a JavaScript module that nothing
+ * imports can't be reached, so a use of the same name is not one of them.
+ */
+export function openUses(graph: DirectedGraph, id: string): Array<{ source: string; line: number }> {
+  const node = graph.getNodeAttributes(id) as Attributes;
+  const sites = (node.metadata?.possibleUseSites ?? []).filter(site => fileOf(site.source) !== node.filePath);
+  if (!sites.length || !SCRIPT.test(node.filePath) || (node.kind !== 'method' && node.kind !== 'property')) return sites;
+  let module = false; let linked = false;
+  graph.forEachNode((other, attrs) => {
+    if (linked || attrs.filePath !== node.filePath) return;
+    module ||= attrs.exported === true;
+    linked = graph.inNeighbors(other).some(source => fileOf(source) !== node.filePath);
+  });
+  return module && !linked ? [] : sites;
+}
+
+export function listFiles(files: Iterable<string>): string {
+  const sorted = [...files].sort(compareCanonical);
+  return sorted.slice(0, 5).join(', ') + (sorted.length > 5 ? ` and ${sorted.length - 5} more` : '');
+}

@@ -137,6 +137,8 @@ Summaries may paginate groups but must expose total count, returned count and
 truncation. Analysis and scoring never truncate. Tarjan/Kosaraju SCC work is
 O(V+E); canonical sorting adds sorting cost, so the entire output procedure is
 not advertised as strictly linear.
+Amendment 4 (1.30.0, with the links of the 1.30.0 correctness work): see C2. It
+keeps what a cycle means, now that more kinds of links are confirmed.
 
 ## C2. One edge projection, explicitly versioned
 
@@ -149,6 +151,17 @@ as `imports`. Witness evidence marks `normalizedTypeOnlyImport: true`. This
 preserves a historical health relationship; it is not proof of runtime execution.
 Policies B (`value-dependencies-v1`) and C (`all-dependencies-v1`) remain explicit,
 unscored diagnostic views. Only A uses the approved score curve.
+
+**Amendment 4.** Policies A and B leave out a link to a method or property when the
+source file names nothing else of the target file: no import, no function, class or
+type. Since 1.30.0 such links are confirmed where a call goes through an interface, a
+base class or a callback, for example from a service to a stand-in in its test. The
+caller needs the interface and not that file, and putting an interface between two
+files is how a cycle is taken apart. In Python a name that stands only under
+`TYPE_CHECKING` does not count as naming the file. Policy C keeps every link. Under every policy a
+`decorates` link counts from the decorated code to the decorator, because the
+decorated code is what needs the other file.
+
 The eight-repository comparison is in the implementation report. In particular,
 Drizzle changes from B's 207 cyclic files / score 35 to A's 272 / score 20, so
 omitting normalization is not a negligible simplification.

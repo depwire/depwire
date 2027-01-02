@@ -121,9 +121,9 @@ describe('verify-change verdict contract §6', () => {
     ['export-only', { file_path: 'orphan.ts', new_content: 'export function orphan() { return 42; }' }],
     ['unmatched', { file_path: 'new.ts', new_content: 'export const x = 1;' }],
     ['valid-diff', { unified_diff: patch }],
-  ] as const)('%s has unavailable after/delta and exact context parity', async (_name, input) => {
+  ] as const)('%s is judged by the code after it, with health computed and exact context parity', async (_name, input) => {
     const { ctx } = fixture(); const r = await verifyChange(input, ctx); parity(r);
-    expect(r).toMatchObject({ safe: false, risk_level: 'medium', health_status: 'unavailable', health_score_after: null, health_score_delta: null });
+    expect(r).toMatchObject({ safe: true, risk_level: 'low', health_status: 'computed', cyclicGroupChanges: { status: 'compared' } });
   });
   it('last-file deletion and empty baseline have null unavailable health', async () => {
     const { ctx, graph } = fixture(); graph.dropNode('index.ts::index'); graph.dropNode('helper.test.ts::helper');
@@ -164,7 +164,7 @@ describe('verify-change verdict contract §6', () => {
     expect((await verifyChange(deletion, ctx)).error_reason).toContain('extraction failure');
   });
   it('dependent query failures remain structural errors', async () => {
-    const { ctx } = fixture(); vi.spyOn(queries, 'getDependents').mockImplementation(() => { throw new Error('dependent query failed'); });
+    const { ctx } = fixture(); vi.spyOn(queries, 'getImpact').mockImplementation(() => { throw new Error('dependent query failed'); });
     const r = await verifyChange({ file_path: 'orphan.ts', new_content: 'export const replacement = 1;' }, ctx);
     parity(r); expect(r.error_reason).toContain('dependent query failed');
   });

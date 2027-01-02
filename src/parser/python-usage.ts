@@ -157,7 +157,8 @@ class PythonCollector {
   private addValue(holder: { value?: Expr }, value: Expr): void {
     if (value === UNKNOWN) return;
     if (!holder.value) holder.value = value;
-    else if (holder.value[0] === 'any') (holder.value[1] as Expr[]).push(value);
+    // A new list, because the old one can be part of an expression, also of this value.
+    else if (holder.value[0] === 'any') holder.value = ['any', [...holder.value[1] as Expr[], value]];
     else holder.value = ['any', [holder.value, value]];
   }
 

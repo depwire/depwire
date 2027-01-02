@@ -32,11 +32,11 @@ async function fixture(file = 'orphan.ts', baseline = 'export function unused() 
   return { root, graph, file };
 }
 for (const source of ["export\n type { A } from './x';", "export\n type { A, } from './x';"]) {
-  it(`valid recovered construct preserves medium: ${JSON.stringify(source)}`, async () => {
+  it(`valid recovered construct is no syntax error: ${JSON.stringify(source)}`, async () => {
     const f = await fixture();
     expect(getParserForFile(f.file)!.parseFile(f.file, source, f.root).syntaxErrors).toEqual([]);
     const result = await verifyChange({ file_path: f.file, new_content: source }, { graph: f.graph, projectRoot: f.root });
-    expect(result).toMatchObject({ risk_level: 'medium', safe: false, error_reason: null });
+    expect(result).toMatchObject({ risk_level: 'low', safe: true, error_reason: null });
   });
 }
 const broken = [

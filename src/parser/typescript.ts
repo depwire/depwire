@@ -1,3 +1,4 @@
+import { bridgeGrammarGaps } from './grammar-gaps.js';
 import { withSyntaxErrors, collectSyntaxIssues, type SyntaxRecovery } from './syntax-errors.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, SymbolKind, EdgeKind, LanguageParser, UnresolvedImport, UnresolvedCall, UnresolvedCallReason, UnresolvedTypeRef, UnresolvedTypeRefReason, PendingSuperCall, PendingNamespaceCall, NonCodeDependency, ReExportSite } from './types.js';
@@ -46,7 +47,8 @@ export function parseTypeScriptFile(
   const languageType = filePath.endsWith('.tsx') ? 'tsx' : 'typescript';
   const parser = getParser(languageType);
   // Use explicit buffer size for large files (tree-sitter default is too small)
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const parse = (text: string) => parser.parse(text, null, { bufferSize: 1024 * 1024 })!;
+  const { tree, hidden } = bridgeGrammarGaps(sourceCode, parse(sourceCode), parse);
   
   const context: Context = {
     filePath,
@@ -78,6 +80,7 @@ export function parseTypeScriptFile(
   
   walkNode(tree.rootNode, context);
   recordModuleLoads(tree.rootNode, context);
+  for (const { specifier, line } of hidden) linkModule(specifier, line, true, context);
   const syntaxRecoveries = recoverLineBreakTypeReExports(tree.rootNode, parser, context);
   for (const target of context.exportTargets) {
     const symbol = context.symbols.find(s => s.id === `${context.filePath}::${target.name}`);
@@ -1568,18 +1571,22 @@ function recordModuleLoads(root: Parser.SyntaxNode, context: Context): void {
       continue;
     }
     const specifier = arg.text.slice(1, -1);
-    const resolvedPath = resolveImportPath(specifier, context.filePath, context.projectRoot);
-    if (!resolvedPath) {
-      context.unresolvedImports.push({ fromFile: context.filePath, specifier,
-        reason: classifyUnresolvedImport(specifier, context.filePath, context.projectRoot) });
-    } else if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(resolvedPath)) {
-      context.nonCodeDependencies.push({ fromFile: context.filePath, specifier, resolvedPath, line,
-        kind: resolvedPath.endsWith('.json') ? 'json' : resolvedPath.endsWith('.node') ? 'native' : 'asset' });
-    } else {
-      context.edges.push({ source: `${context.filePath}::__file__`, target: `${resolvedPath}::__file__`,
-        ...(isTypePosition(node) ? { kind: 'references-type' as const, typeOnlyImport: true } : { kind: 'imports' as const }),
-        filePath: context.filePath, line, importSpecifier: specifier });
-    }
+    linkModule(specifier, line, isTypePosition(node), context);
+  }
+}
+
+function linkModule(specifier: string, line: number, typeOnly: boolean, context: Context): void {
+  const resolvedPath = resolveImportPath(specifier, context.filePath, context.projectRoot);
+  if (!resolvedPath) {
+    context.unresolvedImports.push({ fromFile: context.filePath, specifier,
+      reason: classifyUnresolvedImport(specifier, context.filePath, context.projectRoot) });
+  } else if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/.test(resolvedPath)) {
+    context.nonCodeDependencies.push({ fromFile: context.filePath, specifier, resolvedPath, line,
+      kind: resolvedPath.endsWith('.json') ? 'json' : resolvedPath.endsWith('.node') ? 'native' : 'asset' });
+  } else {
+    context.edges.push({ source: `${context.filePath}::__file__`, target: `${resolvedPath}::__file__`,
+      ...(typeOnly ? { kind: 'references-type' as const, typeOnlyImport: true } : { kind: 'imports' as const }),
+      filePath: context.filePath, line, importSpecifier: specifier });
   }
 }
 

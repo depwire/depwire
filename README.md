@@ -233,7 +233,16 @@ Available as MCP tool `security_scan` and via `depwire-cli/sdk`.
 
 ## Pre-action verification
 
-CLI — Analyze a proposed change with depwire verify-change or the CLI MCP tool verify_change. Supplied replacement content is parsed to compare exported symbols with the loaded graph. Export-only comparisons and unified diffs do not provide a fully resolved after-graph: cyclicGroupChanges.status is not_comparable, and the result does not certify safety. Deleting a JavaScript or TypeScript file is not reported as safe while another file builds an import path at run time, such as `import(name)`, or has a relative import that could mean the deleted file but does not resolve. Some loads are still missed, such as aliases that only a bundler knows and imports in Vue, Svelte or HTML files. Reports include potential broken imports, affected files, health movement, and security findings from files on disk. No build or tests are run.
+`depwire verify-change`, or the MCP tool `verify_change`, applies a proposed change to a temporary copy of your project, reads the result and compares it with the code as it is. Your files are not touched. It takes new content for one file, or a git diff with edits, new files, renames, deletions and binary files. If your files already hold the diff, Depwire compares with the state before it.
+
+| Answer | Meaning |
+|---|---|
+| `safe: true` (`low`) | No broken use, no possible broken use, no new cycle, and every file was read |
+| `safe: false`, `medium` | Depwire can't tell. Each reason is a warning that starts with `Can't tell:` or an entry in `coverage_gaps` |
+| `safe: false`, `high` | A use is broken, or there is a new cycle |
+| `safe: false`, `error` | The change could not be judged, for example because of a syntax error |
+
+It does not run a build, a type checker or tests, so `safe: true` does not promise that they pass. When the declaration of a used function changes and its callers do not, the answer is "can't tell". Deleting a JavaScript or TypeScript file is not reported as safe while another file builds an import path at run time, such as `import(name)`. The report also lists affected files, the health score before and after, and security findings.
 
 ```bash
 depwire verify-change --file src/auth.ts --content-from new-auth.ts
@@ -423,7 +432,7 @@ The reference makes the generated project context available without an MCP tool 
 | `get_temporal_graph` | Architecture evolution over git history |
 | `simulate_change` | Simulate move/delete/rename/split/merge before touching code. Returns health delta, broken imports, affected nodes. Cross-language edges included. |
 | `security_scan` | Scan for vulnerabilities with graph-aware severity elevation. No API key required. |
-| `verify_change` | CLI export comparison and impact report with explicit comparison limits. Edited content and unified diffs return not_comparable for cyclic-group safety; no build or tests are run. Cloud has a separate existing-graph heuristic with assessment_under_revision. |
+| `verify_change` | Applies a proposed change to a temporary copy and reports broken uses, possible broken uses, new cycles and health before and after. No build or tests are run. Cloud has a separate existing-graph heuristic with assessment_under_revision. |
 | `claim_files` | Record file-editing intent for cooperating clients; no filesystem lock is enforced. |
 | `release_files` | Release a previously made file claim. |
 | `get_active_claims` | Query who is currently working on what. |
@@ -704,7 +713,7 @@ Subscribe at [app.depwire.dev/subscribe](https://app.depwire.dev/subscribe).
 - HTML/Angular template parsing
 - Constructor/field dependency injection parsing (Angular services, `injects` edge kind)
 - Windows path normalization for all MCP tools
-- `verify_change` with explicit comparison limits for edited content and diffs
+- `verify_change` judges the code as it would be after an edit or a diff
 - SQLite graph cache for faster warm parses
 - Fast MCP startup from persisted `depwire-output.json`
 - `depwire prompt` — workflow prompt for AI agents

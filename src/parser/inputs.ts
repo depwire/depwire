@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { readFileSync, readdirSync, statSync } from 'fs';
-import { dirname, join, resolve } from 'path';
+import { dirname, join, relative, resolve } from 'path';
+import { canonicalPath } from '../graph/paths.js';
 import { isSkippedEntry, isSourceFile } from '../utils/files.js';
 import { resetResolverCaches, tsconfigChain } from './resolver.js';
 
@@ -76,7 +77,7 @@ function hashInputs(projectRoot: string, withSourceStats: boolean): string {
   }
   for (const path of configs) {
     const content = readOrNull(path);
-    if (content) add(path, content);
+    if (content) add(canonicalPath(relative(root, path)), content);
   }
   return hash.digest('hex');
 }
