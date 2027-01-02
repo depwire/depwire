@@ -55,6 +55,8 @@ export interface Member {
   type?: Type;
   value?: Expr;
   getter?: boolean;
+  /** `name?: X` in an interface. */
+  optional?: boolean;
   /** Python: set in the body of the class, which hides what a base class has under this name. */
   hides?: boolean;
 }

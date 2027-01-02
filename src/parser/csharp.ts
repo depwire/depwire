@@ -1,3 +1,4 @@
+import { hideDirectives } from './csharp-directives.js';
 import { withSyntaxErrors, withSyntaxNotApplicable } from './syntax-errors.js';
 import { isWithinRoot, canonicalPath } from '../graph/paths.js';
 import { getParser } from './wasm-init.js';
@@ -29,7 +30,7 @@ export function parseCSharpFile(
   }
 
   const parser = getParser('c_sharp');
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const tree = parser.parse(hideDirectives(sourceCode), null, { bufferSize: 1024 * 1024 });
 
   const context: Context = {
     filePath,
@@ -58,8 +59,7 @@ function walkNode(node: Parser.SyntaxNode, context: Context): void {
 
   if (handledChildren) return;
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -211,7 +211,8 @@ function processTypeDeclaration(
 
   const exported = hasModifier(node, context, 'public') || hasModifier(node, context, 'internal');
   const scope = context.currentClass || undefined;
-  const symbolId = `${context.filePath}::${name}`;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -227,8 +228,7 @@ function processTypeDeclaration(
   // Process base types (inheritance / implementation)
   const baseList = findChildByType(node, 'base_list');
   if (baseList) {
-    for (let i = 0; i < baseList.childCount; i++) {
-      const child = baseList.child(i);
+    for (const child of baseList.children) {
       if (!child) continue;
       // base_list children are typically simple_base_type or generic_name etc.
       // We look for identifiers or generic_name nodes
@@ -256,8 +256,8 @@ function processTypeDeclaration(
 
   // Enter class scope
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
 
   const body = findChildByType(node, 'declaration_list');
   if (body) {
@@ -274,7 +274,9 @@ function processEnumDeclaration(node: Parser.SyntaxNode, context: Context): void
 
   const name = nodeText(nameNode, context);
   const exported = hasModifier(node, context, 'public') || hasModifier(node, context, 'internal');
-  const symbolId = `${context.filePath}::${name}`;
+  const scope = context.currentClass || undefined;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -284,6 +286,7 @@ function processEnumDeclaration(node: Parser.SyntaxNode, context: Context): void
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
     exported,
+    scope,
   });
 
   // Extract enum members
@@ -294,7 +297,7 @@ function processEnumDeclaration(node: Parser.SyntaxNode, context: Context): void
       const memberNameNode = member.childForFieldName('name');
       if (!memberNameNode) continue;
       const memberName = nodeText(memberNameNode, context);
-      const memberId = `${context.filePath}::${name}.${memberName}`;
+      const memberId = `${context.filePath}::${path}.${memberName}`;
 
       context.symbols.push({
         id: memberId,
@@ -304,7 +307,7 @@ function processEnumDeclaration(node: Parser.SyntaxNode, context: Context): void
         startLine: member.startPosition.row + 1,
         endLine: member.endPosition.row + 1,
         exported,
-        scope: name,
+        scope: path,
       });
     }
   }
@@ -319,7 +322,9 @@ function processDelegateDeclaration(node: Parser.SyntaxNode, context: Context): 
   if (angleBracketIdx > 0) name = name.substring(0, angleBracketIdx);
 
   const exported = hasModifier(node, context, 'public') || hasModifier(node, context, 'internal');
-  const symbolId = `${context.filePath}::${name}`;
+  const scope = context.currentClass || undefined;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -329,6 +334,7 @@ function processDelegateDeclaration(node: Parser.SyntaxNode, context: Context): 
     startLine: node.startPosition.row + 1,
     endLine: node.endPosition.row + 1,
     exported,
+    scope,
   });
 }
 
@@ -416,7 +422,8 @@ function processConstructorDeclaration(node: Parser.SyntaxNode, context: Context
 
 function processPropertyDeclaration(node: Parser.SyntaxNode, context: Context): void {
   const nameNode = node.childForFieldName('name');
-  if (!nameNode) return;
+  // Where the code could not be read, a name can be empty.
+  if (!nameNode?.text) return;
 
   const name = nodeText(nameNode, context);
   const exported = hasModifier(node, context, 'public');
@@ -704,8 +711,9 @@ function resolveSymbol(name: string, context: Context): string | null {
 }
 
 function hasModifier(node: Parser.SyntaxNode, context: Context, modifier: string): boolean {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  // What an interface declares is public, unless it says private.
+  if (modifier === 'public' && node.parent?.parent?.type === 'interface_declaration' && !hasModifier(node, context, 'private')) return true;
+  for (const child of node.children) {
     if (child && child.type === 'modifier' && nodeText(child, context) === modifier) {
       return true;
     }
@@ -713,8 +721,7 @@ function hasModifier(node: Parser.SyntaxNode, context: Context, modifier: string
   // Default: if no explicit access modifier, treat as internal (exported within assembly)
   if (modifier === 'internal') {
     const hasExplicitAccess = ['public', 'private', 'protected', 'internal'].some(m => {
-      for (let i = 0; i < node.childCount; i++) {
-        const child = node.child(i);
+      for (const child of node.children) {
         if (child && child.type === 'modifier' && nodeText(child, context) === m) return true;
       }
       return false;
@@ -738,8 +745,7 @@ function extractBaseTypeName(node: Parser.SyntaxNode, context: Context): string 
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;
@@ -747,8 +753,7 @@ function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNo
 
 function findChildrenByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode[] {
   const results: Parser.SyntaxNode[] = [];
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) results.push(child);
   }
   return results;

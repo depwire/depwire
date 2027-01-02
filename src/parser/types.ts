@@ -1,3 +1,4 @@
+import type { TokenFacts } from './token-model.js';
 import type { FileUsage } from './usage-model.js';
 
 export type SymbolKind =
@@ -225,6 +226,8 @@ export interface ParsedFile {
   unresolvedTypeRefs?: UnresolvedTypeRef[];
   /** Names, values and uses, followed across files by usage-resolver.ts. */
   usage?: FileUsage;
+  /** The same for the languages that share a reader, followed by token-resolver.ts. */
+  tokens?: TokenFacts;
   /** Edges rejected during project-wide target validation. */
   unresolvedEdges?: UnresolvedEdge[];
   /**

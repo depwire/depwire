@@ -242,7 +242,7 @@ export async function verifyChange(args: VerifyChangeInput, ctx: VerifyChangeCon
         await initParser();
         const parser = getParserForFile(file, input.content);
         if (!parser) throw new Error('No required parser available');
-        const parsed = parser.parseFile(file, input.content, projectRoot);
+        const parsed = parser.parseFile(file, input.content.replaceAll('\r\n', '\n'), projectRoot);
         result.syntax_check = parsed.syntaxCheck ?? null;
         if (parsed.syntaxErrors?.length) {
           const { file, line, text } = parsed.syntaxErrors[0];

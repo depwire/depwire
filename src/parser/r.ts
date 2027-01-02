@@ -3,6 +3,7 @@ import { canonicalPath } from '../graph/paths.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser } from './types.js';
 import { dirname, join, resolve, basename } from 'path';
 import { existsSync } from 'fs';
+import { endOfRFunction, hideRTexts } from './r-blocks.js';
 
 /**
  * R Language Parser — Pattern-based (tree-sitter-r is unavailable on npm)
@@ -47,6 +48,10 @@ function parseRFileUnchecked(
   const codeToparse = isRmd ? extractRmdChunks(sourceCode) : sourceCode;
 
   const lines = codeToparse.split('\n');
+  const code = hideRTexts(codeToparse);
+  const codeLines = code.split('\n');
+  const starts = [0];
+  for (const text of codeLines) starts.push(starts.at(-1)! + text.length + 1);
   let parenDepth = 0;
 
   for (let i = 0; i < lines.length; i++) {
@@ -73,14 +78,13 @@ function parseRFileUnchecked(
     // expression, not the surrounding file's declaration scope. Only accept
     // assignment declarations when not nested inside an argument list.
     if (parenDepth === 0) {
-      processLeftAssignFunction(trimmed, lineNum, context, lines, i);
-      processRightAssignFunction(trimmed, lineNum, context, lines, i);
+      processAssignedFunctions(code, starts, i, context);
     }
 
     // :: and ::: namespace access edges
     processNamespaceAccess(trimmed, lineNum, context);
 
-    parenDepth = Math.max(0, parenDepth + countParenDelta(line));
+    parenDepth = Math.max(0, parenDepth + countParenDelta(codeLines[i]));
   }
 
 
@@ -276,43 +280,31 @@ function processR6Definitions(line: string, lineNum: number, context: Context): 
   });
 }
 
-// ─── Left-assignment function definitions ────────────────────
+// ─── Assigned functions ──────────────────────────────────────
 
-function processLeftAssignFunction(
-  line: string, lineNum: number, context: Context, lines: string[], idx: number
-): void {
-  // Matches:
-  //   myfunc <- function(...)
-  //   myfunc = function(...)
-  //   myfunc <- \(...)   (v4.1+ shorthand)
-  //   myfunc = \(...)
-  // Also S3 methods: print.myclass <- function(...)
-  // Also operator overloads: `+.myclass` <- function(...)
-  const funcMatch = line.match(
-    /^`([^`]+)`\s*(?:<-|=)\s*(?:function|\\\()/
-  ) || line.match(
-    /^`?([A-Za-z._][A-Za-z0-9._]*(?:\.[A-Za-z][A-Za-z0-9._]*)*|[+\-*\/^!<>=&|]+\.[A-Za-z][A-Za-z0-9._]*)`?\s*(?:<-|=)\s*(?:function|\\\()/
-  );
-  if (!funcMatch) return;
+const LEFT = /[ \t]*(?:`([^`\n]+)`|([A-Za-z.\u0080-\uffff][\w.\u0080-\uffff]*))\s*(?:<<?-|=)\s*(?:\(\s*)?(function\s*\(|\\\s*\()/y;
+const RIGHT = /[ \t]*(?:\(\s*)?(function\s*\(|\\\s*\()/y;
 
-  const rawName = funcMatch[1];
-  registerFunction(rawName, lineNum, context, lines, idx);
-}
-
-// ─── Right-assignment function definitions ───────────────────
-
-function processRightAssignFunction(
-  line: string, lineNum: number, context: Context, lines: string[], idx: number
-): void {
-  // function(...) { ... } -> myfunc
-  // \(...) ... -> myfunc
-  const rightMatch = line.match(
-    /(?:function|\\\()\s*\([^)]*\).*->\s*`?([A-Za-z._][A-Za-z0-9._]*)`?\s*$/
-  );
-  if (!rightMatch) return;
-
-  const rawName = rightMatch[1];
-  registerFunction(rawName, lineNum, context, lines, idx);
+/** `name <- function(...)`, `name = \(...)` and `function(...) ... -> name`. */
+function processAssignedFunctions(code: string, starts: number[], row: number, context: Context): void {
+  const lineOf = (at: number): number => { let line = row; while (starts[line + 1] <= at) line++; return line + 1; };
+  for (let from = starts[row]; from < starts[row + 1];) {
+    LEFT.lastIndex = from;
+    const left = LEFT.exec(code);
+    RIGHT.lastIndex = from;
+    const right = left ? null : RIGHT.exec(code);
+    const found = left ?? right;
+    if (found) {
+      const last = endOfRFunction(code, found.index + found[0].length - (left?.[3] ?? right![1]).length);
+      const name = left ? left[1] ?? left[2] : /->\s*`?([^\s`]+)`?$/.exec(code.slice(Math.max(found.index, last - 200), last + 1))?.[1];
+      if (name) registerFunction(name, row + 1, context, lineOf(last));
+      from = last + 1;
+    }
+    // `f <- function() 1; g <- function() 2`
+    const next = code.indexOf(';', from);
+    if (next < 0 || next >= starts[row + 1]) return;
+    from = next + 1;
+  }
 }
 
 // ─── Namespace access (:: and :::) ────────────────────────────
@@ -404,8 +396,7 @@ function registerFunction(
   rawName: string,
   lineNum: number,
   context: Context,
-  lines: string[],
-  idx: number
+  endLine: number
 ): void {
   const symbolId = `${context.filePath}::${rawName}`;
 
@@ -430,7 +421,6 @@ function registerFunction(
     kind = 'method';
   }
 
-  const endLine = findRFunctionEnd(lines, idx) + 1;
   context.symbols.push({
     id: symbolId,
     name: rawName,
@@ -466,40 +456,6 @@ function countParenDelta(line: string): number {
   return delta;
 }
 
-function findRBlockEnd(lines: string[], startIdx: number): number {
-  let depth = 0;
-  let foundOpen = false;
-  for (let i = startIdx; i < lines.length; i++) {
-    const line = lines[i];
-    let quote: string | null = null;
-    for (let j = 0; j < line.length; j++) {
-      const ch = line[j];
-      if (quote) {
-        if (ch === quote && line[j - 1] !== '\\') quote = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") quote = ch;
-      else if (ch === '#') break;
-      else if (ch === '{') { depth++; foundOpen = true; }
-      else if (ch === '}') depth--;
-      if (foundOpen && depth === 0) return i;
-    }
-  }
-  return startIdx;
-}
-
-function findRFunctionEnd(lines: string[], startIdx: number): number {
-  let signatureDepth = 0;
-  let sawParameters = false;
-  for (let i = startIdx; i < lines.length; i++) {
-    signatureDepth += countParenDelta(lines[i]);
-    if (lines[i].includes('(')) sawParameters = true;
-    if (lines[i].includes('{')) return findRBlockEnd(lines, i);
-    if (sawParameters && signatureDepth <= 0) return i;
-  }
-  return startIdx;
-}
-
 function resolveRSource(sourcePath: string, currentFile: string, projectRoot: string): string | null {
   const dir = dirname(join(projectRoot, currentFile));
   const candidate = join(dir, sourcePath);
@@ -511,22 +467,6 @@ function resolveRSource(sourcePath: string, currentFile: string, projectRoot: st
   if (existsSync(rootCandidate)) {
     return canonicalPath(rootCandidate, projectRoot);
   }
-  return null;
-}
-
-function resolveSymbol(name: string, context: Context): string | null {
-  const currentFileId = `${context.filePath}::${name}`;
-  if (context.symbols.find(s => s.id === currentFileId)) {
-    return currentFileId;
-  }
-
-  if (context.currentClass) {
-    const classMethodId = `${context.filePath}::${context.currentClass}.${name}`;
-    if (context.symbols.find(s => s.id === classMethodId)) {
-      return classMethodId;
-    }
-  }
-
   return null;
 }
 

@@ -15,6 +15,28 @@
   `run` on something of an unknown type is a possible use and no longer a link
   to every `run` in the project. A class that fits a `Protocol` without naming
   it is a possible use too.
+- **The same for C, C++, C#, Dart, Go, Java, Kotlin, Mojo, PHP, R, Ruby, Rust
+  and Swift.** Depwire reads declared types, fields, return values, imports,
+  bases, generics, extensions, macros and names inside texts, and follows a name
+  through them. Before,
+  a method call was linked only when its name was the only one in the project, or
+  not at all. What the code does not prove is a possible use, which is common in
+  Ruby, where nothing has a type.
+- A TypeScript class that fits an interface without `implements` gets a possible
+  use when a method of that interface is called.
+- In the 13 languages above, a method that only exists because a base class or an
+  interface asks for it gets a possible use, and so does the method it stands for.
+- In C and C++, a name from a file that no `#include` reaches is no longer a
+  link, only a possible use.
+- Files with Windows line ends give the same graph as files with Linux ones.
+  Before, routes and macros over several lines could be read differently.
+- Route definitions such as `itemRoutes.get('/', auth, handler)` were read as
+  requests, which made links between servers that never talk to each other.
+  Requests to an address in a variable, such as `` fetch(`${API_URL}/users`) ``,
+  are now linked to the one file that answers them, with the path its router is
+  mounted on.
+- Swift enum cases, operators, protocol members and extensions, R functions with
+  quoted names, and Mojo `comptime` values are symbols now.
 - Uses inside an element with `class="x"`, `for="x"` or `in="x"` in a `.jsx` file, as Vue, Preact and
   Solid write it, were lost. They are read now.
 - An overloaded function is one symbol, at its body, and generator functions are
@@ -28,10 +50,10 @@
   such symbols out and counts them in `possiblyUsed`.
 
 ### Changed
-- Projects in TypeScript, JavaScript and Python show more symbols and links than before,
+- Most projects show more symbols and links than before,
   and far less dead code, so health results can change.
-- Reading a project without a saved cache takes longer, 1.1 to 1.5 times in the
-  projects measured.
+- Reading a project without a saved cache takes longer: 1.0 to 1.6 times in most
+  projects measured, and up to 2 times in C# and Java.
 - RESOLUTION_VERSION 15 → 16: saved parse caches are rebuilt once.
   `formatVersion` stays 2.
 

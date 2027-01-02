@@ -1,3 +1,4 @@
+import { hideKotlinWords } from './kotlin-words.js';
 import { withSyntaxErrors, withSyntaxNotApplicable } from './syntax-errors.js';
 import { getParser } from './wasm-init.js';
 import { SymbolNode, SymbolEdge, ParsedFile, LanguageParser } from './types.js';
@@ -65,7 +66,7 @@ export function parseKotlinFile(
   }
 
   const parser = getParser('kotlin');
-  const tree = parser.parse(sourceCode, null, { bufferSize: 1024 * 1024 });
+  const tree = parser.parse(hideKotlinWords(sourceCode), null, { bufferSize: 1024 * 1024 });
 
   const context: Context = {
     filePath,
@@ -90,11 +91,15 @@ export function parseKotlinFile(
   }, tree!.rootNode, sourceCode);
 }
 
+const SCOPE_TYPES = new Set(['class_declaration', 'object_declaration', 'companion_object', 'object_literal', 'function_declaration', 'secondary_constructor']);
+
 function walkNode(node: Parser.SyntaxNode, context: Context): void {
   processNode(node, context);
 
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  // These read what is inside them themselves.
+  if (SCOPE_TYPES.has(node.type)) return;
+
+  for (const child of node.namedChildren) {
     if (child) {
       walkNode(child, context);
     }
@@ -117,6 +122,9 @@ function processNode(node: Parser.SyntaxNode, context: Context): void {
       break;
     case 'companion_object':
       processCompanionObject(node, context);
+      break;
+    case 'object_literal':
+      processObjectLiteral(node, context);
       break;
     case 'function_declaration':
       processFunctionDeclaration(node, context);
@@ -245,7 +253,8 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
   const exported = modifiers.includes('public') || modifiers.includes('internal') ||
     (!modifiers.includes('private') && !modifiers.includes('protected'));
   const scope = context.currentClass || undefined;
-  const symbolId = `${context.filePath}::${name}`;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -266,13 +275,13 @@ function processClassDeclaration(node: Parser.SyntaxNode, context: Context): voi
 
   // Process enum entries
   if (kind === 'enum') {
-    processEnumEntries(node, name, context);
+    processEnumEntries(node, path, context);
   }
 
   // Enter class scope
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
 
   const body = findChildByType(node, 'class_body') || findChildByType(node, 'enum_class_body');
   if (body) {
@@ -291,7 +300,8 @@ function processObjectDeclaration(node: Parser.SyntaxNode, context: Context): vo
   const modifiers = getModifiers(node, context);
   const exported = !modifiers.includes('private');
   const scope = context.currentClass || undefined;
-  const symbolId = `${context.filePath}::${name}`;
+  const path = scope ? `${scope}.${name}` : name;
+  const symbolId = `${context.filePath}::${path}`;
 
   context.symbols.push({
     id: symbolId,
@@ -312,8 +322,8 @@ function processObjectDeclaration(node: Parser.SyntaxNode, context: Context): vo
 
   // Enter object scope
   const oldClass = context.currentClass;
-  context.currentClass = name;
-  context.currentScope.push(name);
+  context.currentClass = path;
+  context.currentScope.push(path);
 
   const body = findChildByType(node, 'class_body');
   if (body) {
@@ -357,13 +367,41 @@ function processCompanionObject(node: Parser.SyntaxNode, context: Context): void
   context.currentClass = oldClass;
 }
 
+/** A class without a name: `object : Runnable { ... }`. Its functions are not those of the class around it. */
+function processObjectLiteral(node: Parser.SyntaxNode, context: Context): void {
+  const line = node.startPosition.row + 1;
+  const specifier = findChildByType(node, 'delegation_specifier');
+  const base = specifier && extractTypeName(specifier, context);
+  const name = `<anonymous:${base ? base.slice(base.lastIndexOf('.') + 1) : 'object'}>`;
+  const scope = context.currentClass || undefined;
+  const path = `${scope ? `${scope}.` : ''}${name}:${line}`;
+  context.symbols.push({
+    id: `${context.filePath}::${path}`,
+    name,
+    kind: 'class',
+    filePath: context.filePath,
+    startLine: line,
+    endLine: node.endPosition.row + 1,
+    exported: false,
+    scope,
+  });
+  for (const child of node.children) if (child?.type === 'delegation_specifier') walkNode(child, context);
+  const body = findChildByType(node, 'class_body');
+  if (!body) return;
+  const oldClass = context.currentClass;
+  context.currentClass = path;
+  context.currentScope.push(path);
+  walkNode(body, context);
+  context.currentScope.pop();
+  context.currentClass = oldClass;
+}
+
 function processDelegationSpecifiers(
   node: Parser.SyntaxNode,
   sourceId: string,
   context: Context
 ): void {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
 
     // delegation_specifier -> user_type or constructor_invocation or explicit_delegation
@@ -461,6 +499,9 @@ function processFunctionDeclaration(node: Parser.SyntaxNode, context: Context): 
 // ─── Properties ───────────────────────────────────────────────
 
 function processPropertyDeclaration(node: Parser.SyntaxNode, context: Context): void {
+  // A variable inside a function can only be used there.
+  if (!['source_file', 'class_body', 'enum_class_body'].includes(node.parent?.type ?? '')) return;
+
   // Find the variable declaration which contains the name
   const varDecl = findChildByType(node, 'variable_declaration');
   if (!varDecl) return;
@@ -834,8 +875,7 @@ function getModifiers(node: Parser.SyntaxNode, context: Context): string[] {
   const modifiers: string[] = [];
   const modList = findChildByType(node, 'modifiers');
   if (modList) {
-    for (let i = 0; i < modList.childCount; i++) {
-      const child = modList.child(i);
+    for (const child of modList.children) {
       if (child) {
         const text = nodeText(child, context).trim();
         if (text) modifiers.push(text);
@@ -864,8 +904,7 @@ function extractTypeName(node: Parser.SyntaxNode, context: Context): string | nu
 }
 
 function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) return child;
   }
   return null;
@@ -873,16 +912,14 @@ function findChildByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNo
 
 function findChildrenByType(node: Parser.SyntaxNode, type: string): Parser.SyntaxNode[] {
   const results: Parser.SyntaxNode[] = [];
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (child && child.type === type) results.push(child);
   }
   return results;
 }
 
 function findDescendantByTypes(node: Parser.SyntaxNode, types: string[]): Parser.SyntaxNode | null {
-  for (let i = 0; i < node.childCount; i++) {
-    const child = node.child(i);
+  for (const child of node.children) {
     if (!child) continue;
     if (types.includes(child.type)) return child;
     const found = findDescendantByTypes(child, types);

@@ -1151,10 +1151,11 @@ class Collector {
       if (key?.type === 'computed_property_name') this.visit(key);
       const name = key?.text.replace(/^['"]|['"]$/g, '');
       const type = member.childForFieldName('type');
+      const isOptional = member.children.some(child => child?.type === '?');
       if (member.type === 'property_signature' && name) {
-        declaration.members[name] = type ? { type: this.visitType(type) } : {};
+        declaration.members[name] = { ...(type ? { type: this.visitType(type) } : {}), ...(isOptional ? { optional: true } : {}) };
       } else if (member.type === 'method_signature' && name) {
-        declaration.members[name] ??= { type: this.visitFunctionType(member) };
+        declaration.members[name] ??= { type: this.visitFunctionType(member), ...(isOptional ? { optional: true } : {}) };
       } else if (member.type === 'index_signature') {
         const value = type ?? member.namedChildren.filter(child => child?.type === 'type_annotation').at(-1);
         if (value) declaration.members['[]'] = { type: this.visitType(value) };

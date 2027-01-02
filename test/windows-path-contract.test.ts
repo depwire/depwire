@@ -38,7 +38,7 @@ describe('Windows graph path contract', () => {
     console.log('Windows verify repro:', result.blast_radius, result.affected_files);
     expect(result.blast_radius).toBe(2);
     expect(result.affected_files).toEqual(['src/app/consumer.ts', 'src/app/model.ts']);
-  });
+  }, 30_000); // It reads this whole repository, which takes longer while other tests run.
   it('distinguishes an unknown path from a resolved leaf', () => {
     const graph = importFromJSON(fixture());
     expect(() => getAffectedFiles(graph, 'missing.ts')).toThrow(/not found/i);

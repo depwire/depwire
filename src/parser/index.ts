@@ -25,6 +25,9 @@ import { finalizeTypeReferences, resolveReExportChains } from './reexport-chains
 import { resolveSuperCalls } from './super-calls.js';
 import { resolveNamespaceCalls } from './namespace-calls.js';
 import { resolveUsage } from './usage-resolver.js';
+import { collectTokenFacts } from './token-collector.js';
+import { tokenLanguageOf } from './token-languages.js';
+import { resolveTokens } from './token-resolver.js';
 import { rememberLookups } from './file-lookup.js';
 import { validateParsedEdgeTargets } from './edge-validation.js';
 import { finalizeReExportLoads } from './reexport-emit.js';
@@ -197,7 +200,8 @@ async function readProject(
       
       // fullPath validated via resolve().startsWith() containment check above
       const content = readFileSync(fullPath);
-      const sourceCode = content.toString('utf-8');
+      // Windows line ends read as Linux ones, so that the same code gives the same graph on both.
+      const sourceCode = content.toString('utf-8').replaceAll('\r\n', '\n');
 
       const parser = getParserForFile(file, sourceCode);
       if (!parser) {
@@ -208,6 +212,9 @@ async function readProject(
       }
       
       const parsed = canonicalParsedFile(parser.parseFile(file, sourceCode, projectRoot), projectRoot);
+      const tokenLanguage = tokenLanguageOf(parsed.filePath);
+      if (tokenLanguage) separateFields(parsed.symbols);
+      if (tokenLanguage) parsed.tokens = collectTokenFacts(sourceCode, parsed.filePath, parsed.symbols, tokenLanguage);
       parsedFiles.push(parsed);
       newlyParsed.push(parsed);
       if (cacheDb) newHashes.set(parsed.filePath, hashContent(content, inputs));
@@ -266,8 +273,10 @@ async function readProject(
   const typeRefResult = finalizeTypeReferences(parsedFiles);
   const edgeValidation = validateParsedEdgeTargets(parsedFiles);
   const usageResult = resolveUsage(parsedFiles);
+  const tokenResult = resolveTokens(parsedFiles, projectRoot);
+  if (tokenResult.failed) console.error(`[Parser] ${tokenResult.failed} names could not be followed and are kept as possible uses`);
   if (options?.verbose) {
-    console.error(`[Parser] Uses followed: ${usageResult.added} links added, ${usageResult.possible} symbols with possible uses`);
+    console.error(`[Parser] Uses followed: ${usageResult.added + tokenResult.added} links added, ${usageResult.possible + tokenResult.possible} symbols with possible uses`);
   }
   if (options?.verbose && (edgeValidation.dropped || edgeValidation.retargeted)) {
     console.error(`[Parser] Edge targets: ${edgeValidation.retargeted} named exports resolved, ${edgeValidation.dropped} unproven edges recorded`);
@@ -491,4 +500,10 @@ function reconstructParsedFiles(
   }
 
   return Array.from(byPath.values());
+}
+
+/** A field and a method of a class can share a name, and then need two ids. The method keeps the plain one. */
+function separateFields(symbols: SymbolNode[]): void {
+  const functions = new Set(symbols.filter(symbol => symbol.kind === 'method' || symbol.kind === 'function').map(symbol => symbol.id));
+  for (const symbol of symbols) if (functions.has(symbol.id) && ['property', 'variable', 'constant'].includes(symbol.kind)) symbol.id += ':field';
 }
